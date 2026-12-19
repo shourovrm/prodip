@@ -105,6 +105,13 @@ impl Frame {
     /// Draws one character and returns the columns it took: none when it
     /// is a combining mark or does not fit.
     fn draw_char(&mut self, (row, x): (u16, usize), character: char, style: Style) -> usize {
+        // A tab or another control character would move the terminal's
+        // cursor and shift the rest of the row.
+        let character = if character.is_control() {
+            ' '
+        } else {
+            character
+        };
         let columns = char_width(character);
         if columns == 0 || x + columns > usize::from(self.width) {
             return 0;
@@ -229,6 +236,13 @@ mod tests {
         frame.draw(0, 0, &Line::plain("a你b"));
         frame.draw(1, 0, &Line::plain("next"));
         assert_eq!(frame.text_between((0, 0), (1, 1)), "a你b\nne");
+    }
+
+    #[test]
+    fn control_characters_are_drawn_as_spaces() {
+        let mut frame = Frame::new(4, 1);
+        frame.draw(0, 0, &Line::plain("a\tb"));
+        assert_eq!(frame.text_between((0, 0), (0, 3)), "a b");
     }
 
     #[test]

@@ -9,14 +9,14 @@ use prodip_core::message::ToolCall;
 use prodip_core::tool::ToolOutput;
 use serde_json::Value;
 
+use super::diff;
 use super::text::{
-    ACCENT, ADDED, BORDER, CLAY, CODE_BACKGROUND, DIM, ERROR, Line, PicturePlace, REMOVED, Style,
-    USER_BACKGROUND, truncate, wrap_line,
+    ACCENT, BORDER, CLAY, CODE_BACKGROUND, DIM, ERROR, Line, PicturePlace, Style, USER_BACKGROUND,
+    truncate, wrap_line,
 };
 
 /// Lines of a tool result shown under its call; the model sees all of it.
 const RESULT_PREVIEW_LINES: usize = 3;
-const DIFF_PREVIEW_LINES: usize = 30;
 
 pub enum Item {
     /// Ready-made lines: the banner and the output of slash commands.
@@ -242,7 +242,7 @@ fn tool_lines(call: &ToolCall, output: Option<&ToolOutput>, width: usize) -> Vec
         return lines;
     };
     if let Some(diff) = output.diff.as_ref().filter(|_| !output.is_error) {
-        lines.extend(diff_lines(diff, width));
+        lines.extend(diff::lines(diff, width));
         return lines;
     }
     lines.extend(result_lines(output, width));
@@ -255,31 +255,13 @@ fn result_lines(output: &ToolOutput, width: usize) -> Vec<Line> {
     let mut lines = Vec::new();
     for (index, text_line) in text_lines.iter().take(RESULT_PREVIEW_LINES).enumerate() {
         let lead = if index == 0 { "  ⎿ " } else { "    " };
-        let shown = truncate(text_line, width.saturating_sub(4));
+        let shown = truncate(&text_line.replace('\t', "    "), width.saturating_sub(4));
         lines.push(Line::styled(&format!("{lead}{shown}"), style));
     }
     if text_lines.len() > RESULT_PREVIEW_LINES {
         let more = format!(
             "    … {} more lines",
             text_lines.len() - RESULT_PREVIEW_LINES
-        );
-        lines.push(Line::styled(&more, Style::color(DIM)));
-    }
-    lines
-}
-
-fn diff_lines(diff: &str, width: usize) -> Vec<Line> {
-    let rendered = markdown::render_diff(diff, width.saturating_sub(4));
-    let mut lines = Vec::new();
-    for styled in rendered.iter().take(DIFF_PREVIEW_LINES) {
-        let mut line = from_markdown(styled);
-        line.spans.insert(0, Line::plain("    ").spans.remove(0));
-        lines.push(line);
-    }
-    if rendered.len() > DIFF_PREVIEW_LINES {
-        let more = format!(
-            "    … {} more diff lines",
-            rendered.len() - DIFF_PREVIEW_LINES
         );
         lines.push(Line::styled(&more, Style::color(DIM)));
     }
@@ -305,10 +287,7 @@ fn from_markdown(styled: &StyledLine) -> Line {
             Style::default().on(CODE_BACKGROUND),
             Some(CODE_BACKGROUND),
         ),
-        LineKind::DiffAdded => ("", Style::color(ADDED), None),
-        LineKind::DiffRemoved => ("", Style::color(REMOVED), None),
-        LineKind::DiffHeader => ("", Style::color(BORDER), None),
-        LineKind::Rule | LineKind::DiffContext => ("", Style::color(DIM), None),
+        LineKind::Rule => ("", Style::color(DIM), None),
         LineKind::Text | LineKind::ListItem | LineKind::Table => ("", Style::default(), None),
     };
     let mut line = Line {

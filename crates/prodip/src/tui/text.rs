@@ -9,7 +9,6 @@ pub const CLAY: Color = rgb(0xe0, 0xa0, 0x6a);
 pub const DIM: Color = rgb(0x8a, 0x8a, 0x8a);
 pub const ERROR: Color = rgb(0xe0, 0x5a, 0x4f);
 pub const ADDED: Color = rgb(0x8f, 0xd0, 0x7a);
-pub const REMOVED: Color = rgb(0xe0, 0x7a, 0x70);
 pub const BORDER: Color = rgb(0x9a, 0x7a, 0xd8);
 /// Backgrounds: the user's prompts, code blocks, and the selected row.
 pub const USER_BACKGROUND: Color = rgb(0x2e, 0x2a, 0x3a);

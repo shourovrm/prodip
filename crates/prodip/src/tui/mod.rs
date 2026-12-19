@@ -4,6 +4,7 @@
 
 mod clipboard;
 mod complete;
+mod diff;
 mod editor;
 mod frame;
 mod input;

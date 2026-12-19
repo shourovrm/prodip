@@ -48,10 +48,6 @@ pub enum LineKind {
     ListItem,
     Rule,
     Table,
-    DiffAdded,
-    DiffRemoved,
-    DiffContext,
-    DiffHeader,
 }
 
 /// One screen line. Its spans already hold the bullets, indents and quote
@@ -99,29 +95,6 @@ pub fn render(markdown: &str, width: usize) -> Vec<StyledLine> {
                 }
             }
         }
-    }
-    lines
-}
-
-/// Renders the diff an edit tool reports: `@@` header lines, then lines
-/// starting with `+`, `-` or a space. Lines are cut at `width`.
-#[must_use]
-pub fn render_diff(diff: &str, width: usize) -> Vec<StyledLine> {
-    let mut lines = Vec::new();
-    for line in diff.lines() {
-        let kind = if line.starts_with("@@") {
-            LineKind::DiffHeader
-        } else if line.starts_with('+') {
-            LineKind::DiffAdded
-        } else if line.starts_with('-') {
-            LineKind::DiffRemoved
-        } else {
-            LineKind::DiffContext
-        };
-        lines.push(StyledLine::plain(
-            kind,
-            cut_to_width(&untabbed(line), width),
-        ));
     }
     lines
 }
@@ -677,20 +650,5 @@ mod tests {
     fn wide_characters_and_long_words_wrap_by_columns() {
         assert_eq!(texts(&render("你好世界", 5)), ["你好", "世界"]);
         assert_eq!(texts(&render("abcdefgh", 3)), ["abc", "def", "gh"]);
-    }
-
-    #[test]
-    fn diff_lines_get_their_kinds() {
-        let lines = render_diff("@@ a.rs:3\n ctx\n-old\n+new", 80);
-        let kinds: Vec<LineKind> = lines.iter().map(|line| line.kind.clone()).collect();
-        assert_eq!(
-            kinds,
-            [
-                LineKind::DiffHeader,
-                LineKind::DiffContext,
-                LineKind::DiffRemoved,
-                LineKind::DiffAdded
-            ]
-        );
     }
 }

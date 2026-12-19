@@ -43,7 +43,7 @@ pub struct ToolOutput {
     pub is_error: bool,
     /// Images for the model, such as a picture `read` opened.
     pub images: Vec<Part>,
-    /// What an edit changed, in the format `markdown::render_diff` reads.
+    /// What an edit changed, as `@@ path:line`, then lines starting with " ", "-" or "+".
     pub diff: Option<String>,
 }
 
