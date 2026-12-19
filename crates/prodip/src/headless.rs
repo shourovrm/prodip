@@ -47,7 +47,8 @@ fn print_event(event: Event) {
         }
         Event::ToolStarted(call) => eprintln!("● {} {}", call.name, call.arguments),
         Event::ToolFinished { output, .. } if output.is_error => {
-            eprintln!("  ⎿ {}", output.text.lines().next().unwrap_or_default());
+            let first_line = output.text.lines().find(|line| !line.trim().is_empty());
+            eprintln!("  ⎿ {}", first_line.unwrap_or_default());
         }
         Event::PermissionNeeded { request, reply, .. } => {
             eprintln!(
