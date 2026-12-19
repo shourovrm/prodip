@@ -1,9 +1,12 @@
-//! The four tools every session has. Everything else comes from skills, MCP
-//! servers or the media tools.
+//! The tools every session has. Everything else comes from skills, MCP
+//! servers, the media tools or web search.
 
 mod bash;
 mod edit;
+mod propose_skill;
 mod read;
+mod read_document;
+mod web_fetch;
 pub mod web_search;
 mod write;
 
@@ -16,7 +19,10 @@ use crate::tool::Tool;
 
 pub use bash::Bash;
 pub use edit::Edit;
+pub use propose_skill::ProposeSkill;
 pub use read::Read;
+pub use read_document::ReadDocument;
+pub use web_fetch::WebFetch;
 pub use write::Write;
 
 /// The built-in tools, in the order the model sees them.
@@ -30,6 +36,12 @@ pub fn built_in(output_limit: usize, bash_timeout_secs: u64) -> Vec<Arc<dyn Tool
             output_limit,
             timeout_secs: bash_timeout_secs,
         }),
+        Arc::new(ReadDocument { output_limit }),
+        Arc::new(WebFetch {
+            output_limit,
+            http: reqwest::Client::new(),
+        }),
+        Arc::new(ProposeSkill),
     ]
 }
 

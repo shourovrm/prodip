@@ -31,6 +31,8 @@ pub struct Suggestion {
 pub fn suggestion(request: &Request) -> Option<Suggestion> {
     let keep = |rule: String| Some(Suggestion { rule, keep: true });
     match request.tool.as_str() {
+        // A skill is read before it is saved, every time.
+        "ProposeSkill" => None,
         "Edit" => Some(Suggestion {
             rule: "Edit(**)".to_string(),
             keep: false,

@@ -262,3 +262,31 @@ unset is skipped, and the tool is absent when none is set. A service out of
 credit or rate-limited hands over to the next; any other failure ends the
 search. The tool description asks for general topic words only, as Jonaki's
 amendment does. It replaces the build-with-exa skill.
+
+## D-021 · 2026-12-19 · Claude Code habits: compaction, queue, rules, status, /config
+
+- Compaction: `/compact [focus]`, and by itself once a prompt fills
+  `compact.at_percent` (default 50) of the model's context window, the
+  smallest among its `OpenRouter` providers. The background model writes the
+  summary; the session file gets a `compaction` entry and a resumed session
+  starts from it.
+- Enter during a run queues the message; queued messages go out together when
+  the run ends. Ctrl+Enter stops the run and sends at once.
+- A permission question offers "Yes, and don't ask again" with a rule such as
+  `Bash(git log *)`, saved to `.prodip/config.local.toml`; for edits it allows
+  all edits in the project for the session. `propose_skill` never offers it.
+- The status line shows the items in `[statusline] show`: model, mode,
+  context share, session cost, and from `OpenRouter`'s `/credits` and `/key`
+  the balance, today's and this month's spend, and the key's remaining limit.
+  It is read in the background at start and after each run.
+- `/config` lists settings (auto-compact, threshold, sandbox network, status
+  items) and saves a change to the user config at once; the file is rewritten,
+  so its comments are lost.
+- New tools: `web_fetch` (a small HTML-to-text stripper of our own instead of
+  a Readability crate; PDFs through `pdftotext`), `read_document` (`pdftotext`
+  and `pandoc`, run inside the sandbox), `propose_skill` (saved only after
+  the user reads and approves it).
+- The system prompt says to reply in the user's language: Qwen answered an
+  English question in Chinese without it.
+- Line wrapping counts wide characters as two columns with a small table of
+  our own; counting characters broke the redraw on Chinese text.
