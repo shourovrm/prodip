@@ -28,7 +28,7 @@ pub struct ToolCall {
     pub arguments: String,
 }
 
-/// What one model call cost, as OpenRouter reports it in the last chunk.
+/// What one model call cost, as `OpenRouter` reports it in the last chunk.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 pub struct Usage {
     pub prompt_tokens: u64,
@@ -72,6 +72,7 @@ impl Message {
     }
 
     /// All text parts joined; images are left out.
+    #[must_use]
     pub fn text(&self) -> String {
         let mut text = String::new();
         for part in &self.parts {

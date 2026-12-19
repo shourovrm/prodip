@@ -16,7 +16,7 @@ use crate::{Context, Result, paths};
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
-    /// The OpenRouter model id for the conversation.
+    /// The `OpenRouter` model id for the conversation.
     pub model: String,
     /// A cheap model for titles and summaries; the main model when unset.
     pub background_model: Option<String>,
@@ -60,7 +60,7 @@ pub struct OpenRouterConfig {
     /// The environment variable holding the API key. The key itself is never
     /// written to a file.
     pub key_env: String,
-    /// `"price"`, `"throughput"` or `"latency"`; OpenRouter's default when unset.
+    /// `"price"`, `"throughput"` or `"latency"`; `OpenRouter`'s default when unset.
     pub sort: Option<String>,
     /// `"deny"` keeps requests away from providers that store prompts.
     pub data_collection: Option<String>,
@@ -85,7 +85,7 @@ impl Default for OpenRouterConfig {
 pub struct ModelOptions {
     /// Providers to try in order, such as `["deepinfra/fp4"]`.
     pub providers: Vec<String>,
-    /// Whether OpenRouter may use other providers when these fail.
+    /// Whether `OpenRouter` may use other providers when these fail.
     pub allow_fallbacks: bool,
     /// `"none"`, `"low"`, `"medium"` or `"high"`.
     pub reasoning_effort: Option<String>,
@@ -214,7 +214,8 @@ impl Config {
                 continue;
             }
             let text = fs::read_to_string(file).context(format!("reading {}", file.display()))?;
-            let layer: Table = toml::from_str(&text).context(format!("parsing {}", file.display()))?;
+            let layer: Table =
+                toml::from_str(&text).context(format!("parsing {}", file.display()))?;
             merge(&mut merged, layer, "");
         }
         Value::Table(merged)
@@ -233,8 +234,12 @@ fn merge(base: &mut Table, layer: Table, path: &str) {
             format!("{path}.{key}")
         };
         match (base.get_mut(&key), value) {
-            (Some(Value::Table(existing)), Value::Table(added)) => merge(existing, added, &key_path),
-            (Some(Value::Array(existing)), Value::Array(added)) if key_path.starts_with("permissions.") => {
+            (Some(Value::Table(existing)), Value::Table(added)) => {
+                merge(existing, added, &key_path);
+            }
+            (Some(Value::Array(existing)), Value::Array(added))
+                if key_path.starts_with("permissions.") =>
+            {
                 existing.extend(added);
             }
             (_, value) => {

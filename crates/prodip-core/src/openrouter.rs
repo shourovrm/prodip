@@ -1,4 +1,4 @@
-//! The OpenRouter HTTP client. Chat streaming lives in `chat.rs`; this file
+//! The `OpenRouter` HTTP client. Chat streaming lives in `chat.rs`; this file
 //! holds the connection and the plain JSON calls other parts share, such as
 //! the model list and the media endpoints.
 
@@ -26,11 +26,15 @@ impl Client {
         let key = env::var(&config.key_env)
             .ok()
             .filter(|key| !key.is_empty())
-            .context(format!("{} is not set; export your OpenRouter API key", config.key_env))?;
+            .context(format!(
+                "{} is not set; export your OpenRouter API key",
+                config.key_env
+            ))?;
         Ok(Self::with_key(&config.base_url, key))
     }
 
     /// A client for a given address and key; tests point it at a local server.
+    #[must_use]
     pub fn with_key(base_url: &str, key: String) -> Self {
         let http = reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(20))
@@ -43,6 +47,12 @@ impl Client {
         }
     }
 
+    /// The API address, such as `https://openrouter.ai/api/v1`.
+    #[must_use]
+    pub fn base_url(&self) -> &str {
+        &self.base_url
+    }
+
     /// `POST <base_url><path>` with a JSON body, returning the JSON answer.
     ///
     /// # Errors
@@ -50,7 +60,10 @@ impl Client {
     /// message) or an answer that is not JSON.
     pub async fn post_json(&self, path: &str, body: &Value) -> Result<Value> {
         let response = self.post(path, body).await?;
-        response.json().await.context(format!("reading the answer of {path}"))
+        response
+            .json()
+            .await
+            .context(format!("reading the answer of {path}"))
     }
 
     /// `GET <base_url><path>`, returning the JSON answer.
@@ -60,7 +73,10 @@ impl Client {
     pub async fn get_json(&self, path: &str) -> Result<Value> {
         let request = self.http.get(self.url(path)).bearer_auth(&self.key);
         let response = check_status(request.send().await.context(format!("GET {path}"))?).await?;
-        response.json().await.context(format!("reading the answer of {path}"))
+        response
+            .json()
+            .await
+            .context(format!("reading the answer of {path}"))
     }
 
     /// Downloads a file, such as a finished video, from a full URL.
@@ -73,14 +89,21 @@ impl Client {
             request = request.bearer_auth(&self.key);
         }
         let response = check_status(request.send().await.context(format!("GET {url}"))?).await?;
-        let bytes = response.bytes().await.context(format!("downloading {url}"))?;
+        let bytes = response
+            .bytes()
+            .await
+            .context(format!("downloading {url}"))?;
         Ok(bytes.to_vec())
     }
 
     /// Starts a POST and returns the response once its status is 2xx. The
     /// chat stream reads the body piece by piece from here.
     pub(crate) async fn post(&self, path: &str, body: &Value) -> Result<reqwest::Response> {
-        let request = self.http.post(self.url(path)).bearer_auth(&self.key).json(body);
+        let request = self
+            .http
+            .post(self.url(path))
+            .bearer_auth(&self.key)
+            .json(body);
         check_status(request.send().await.context(format!("POST {path}"))?).await
     }
 
@@ -95,5 +118,8 @@ async fn check_status(response: reqwest::Response) -> Result<reqwest::Response> 
         return Ok(response);
     }
     let body = response.text().await.unwrap_or_default();
-    Err(Error::new(format!("OpenRouter answered {status}: {}", body.trim())))
+    Err(Error::new(format!(
+        "OpenRouter answered {status}: {}",
+        body.trim()
+    )))
 }

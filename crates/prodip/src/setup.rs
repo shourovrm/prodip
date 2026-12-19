@@ -1,0 +1,154 @@
+//! Putting an agent together at start: config, plugins, skills, hooks, MCP
+//! servers, tools, the session and the system prompt.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use prodip_core::agent::{Agent, Events};
+use prodip_core::config::{self, Config};
+use prodip_core::delegate::Delegate;
+use prodip_core::openrouter::Client;
+use prodip_core::permissions::SessionGrants;
+use prodip_core::plugins::commands::{self, Command};
+use prodip_core::plugins::hooks::Hooks;
+use prodip_core::plugins::{self, Plugin, mcp, skills};
+use prodip_core::session::{self, Session};
+use prodip_core::tool::{Tool, ToolContext};
+use prodip_core::{Result, media, paths, prompt, tools};
+
+pub struct Setup {
+    pub agent: Agent,
+    pub commands: Vec<Command>,
+    /// Problems worth showing that did not stop the start, such as an MCP
+    /// server that failed to connect.
+    pub notices: Vec<String>,
+}
+
+/// Where the session comes from.
+pub enum SessionChoice {
+    New,
+    /// The newest session of this project, or a new one when there is none.
+    ContinueLatest,
+}
+
+/// Builds the agent for a project folder.
+///
+/// # Errors
+/// Fails on a broken config, a missing API key, or a session that cannot be written.
+pub async fn start(
+    project_dir: &Path,
+    trusted: bool,
+    events: &Events,
+    choice: SessionChoice,
+) -> Result<Setup> {
+    let config = Arc::new(Config::load(project_dir, trusted)?);
+    let client = Client::new(&config.openrouter)?;
+    let plugins = plugins::discover(&plugins::user_plugins_dir()?, project_dir, trusted)?;
+    let hooks = Arc::new(Hooks::load(&config.hooks, &plugins)?);
+    let (mut tools, notices) = collect_tools(&config, &client, &plugins).await?;
+    tools.push(Arc::new(Delegate {
+        client: client.clone(),
+        config: Arc::clone(&config),
+        tools: tools.clone(),
+        hooks: Arc::clone(&hooks),
+        events: events.clone(),
+    }));
+    let (session, messages) = open_session(project_dir, &config.model, &choice)?;
+    let skills = skills::discover(&skills::skill_dirs(project_dir, trusted, &plugins)?)?;
+    let instructions = prompt::project_instructions(project_dir);
+    let agent = Agent {
+        client,
+        model: config.model.clone(),
+        mode: config.permissions.mode,
+        context: ToolContext {
+            project_dir: project_dir.to_path_buf(),
+            session_dir: session.files_dir(),
+            sandbox: config.sandbox.clone(),
+        },
+        system_prompt: prompt::system_prompt(project_dir, instructions.as_deref(), &skills),
+        tools,
+        hooks,
+        grants: SessionGrants::new(),
+        messages,
+        session: Some(session),
+        config,
+    };
+    let commands = commands::discover(&commands::command_dirs(project_dir, trusted, &plugins)?)?;
+    Ok(Setup {
+        agent,
+        commands,
+        notices,
+    })
+}
+
+/// Built-in tools, media tools whose model is set, and MCP tools.
+async fn collect_tools(
+    config: &Config,
+    client: &Client,
+    plugins: &[Plugin],
+) -> Result<(Vec<Arc<dyn Tool>>, Vec<String>)> {
+    let mut tools = tools::built_in(
+        config.limits.tool_output_chars,
+        config.limits.bash_timeout_secs,
+    );
+    tools.extend(media::tools(&config.media, client));
+    let mut servers = config.mcp.clone();
+    servers.extend(mcp::plugin_servers(plugins)?);
+    let (mcp_tools, failures) = mcp::connect(&servers).await;
+    tools.extend(mcp_tools);
+    let notices = failures
+        .into_iter()
+        .map(|failure| format!("MCP: {failure}"))
+        .collect();
+    Ok((tools, notices))
+}
+
+fn open_session(
+    project_dir: &Path,
+    model: &str,
+    choice: &SessionChoice,
+) -> Result<(Session, Vec<prodip_core::message::Message>)> {
+    let sessions_dir = sessions_dir()?;
+    if let SessionChoice::ContinueLatest = choice
+        && let Some(path) = session::latest_for_project(&sessions_dir, project_dir)?
+    {
+        let (session, entries) = Session::open(&path)?;
+        return Ok((session, session::messages_on_branch(&entries)));
+    }
+    Ok((
+        Session::create(&sessions_dir, project_dir, model)?,
+        Vec::new(),
+    ))
+}
+
+/// `~/.local/share/prodip/sessions`.
+///
+/// # Errors
+/// Fails when the data folder cannot be found.
+pub fn sessions_dir() -> Result<PathBuf> {
+    Ok(paths::data_dir()?.join("sessions"))
+}
+
+/// Whether the project has settings that only load once trusted.
+pub fn has_project_settings(project_dir: &Path) -> bool {
+    project_dir.join(".prodip").exists() || project_dir.join(".claude").exists()
+}
+
+/// Asks on the plain terminal, before the interface starts, whether to trust
+/// the project's `.prodip/` and `.claude/` folders.
+///
+/// # Errors
+/// Fails when stdin cannot be read or the answer cannot be saved.
+pub fn ask_trust(project_dir: &Path) -> Result<bool> {
+    println!(
+        "{} has its own Prodip or Claude settings (config, skills, hooks, plugins).\nHooks run commands. Trust this folder? [y/N] ",
+        project_dir.display()
+    );
+    let mut answer = String::new();
+    std::io::stdin().read_line(&mut answer)?;
+    if !answer.trim().eq_ignore_ascii_case("y") {
+        return Ok(false);
+    }
+    config::trust(project_dir)?;
+    Ok(true)
+}

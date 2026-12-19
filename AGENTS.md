@@ -1,22 +1,39 @@
 # Prodip
 
-Prodip (প্রদীপ, "oil lamp") is a lean desktop AI agent written in Rust. It is
-the desktop sibling of Jonaki, the Android agent app in `~/repos/jonaki`.
+Prodip (প্রদীপ, "oil lamp") is a lean terminal coding agent written in Rust. It
+is the desktop sibling of Jonaki, the Android agent app in `~/repos/jonaki`.
 
 ## Status
-Design stage. Only the language (Rust) is decided. Propose an approach in chat
-and wait for the user's approval before writing code.
+Version 0.1 under construction. The design is settled in `docs/`; a change
+to it starts as a new decision in `docs/decisions.md`.
 
 ## Goals
 - Lean on the OS: one small binary, fast start, low memory.
 - Lean system prompt, so the model works freely.
-- Easy to mod: capabilities attach as separate modules.
+- Easy to mod: skills, commands, hooks and MCP servers attach as plugins.
 
-## Commands
-None yet. `just check` arrives with the Rust stack profile.
+## Stack
+Rust 2024, a Cargo workspace; profile copied from `~/.claude/stacks/rust`
+(`justfile`, `profile.just`, `clippy.toml`, `rustfmt.toml`; do not edit).
+Crates are listed in decision D-018; a new one is asked for.
+
+## Commands (always use these, not raw tools)
+- `just check`              format, clippy, tests; once before commit
+- `just slice-check <crate>` lint and test one crate
+- `just build`              release build
+- `just dev [args]`         run prodip
 
 ## Layout
-Nothing yet. A new top-level directory is asked for.
+crates/prodip-core  the agent: model client, tools, permissions, sandbox, sessions, plugins
+crates/prodip       the binary: command line, terminal interface, banner
+docs/               decisions and architecture
+A new file goes in the directory whose role matches; a new directory is asked for.
+
+## Project facts
+- The OpenRouter key comes from `OPENROUTER_API_KEY`; tests never call the
+  real API (a local test server stands in).
+- Codex CLI is written in Rust: when a problem comes from choosing Rust, see
+  how Codex solved it (decision D-019).
 
 ## Notes
 - Decisions and anything longer live in `docs/`; read only when relevant.
