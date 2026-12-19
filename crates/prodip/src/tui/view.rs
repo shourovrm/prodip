@@ -186,8 +186,11 @@ impl Ui {
             .map(|frame| frame.text_between(start, end))
     }
 
-    /// The conversation's visible rows, with a marker when scrolled up. A
-    /// picture cut by the edge is left out rather than drawn over the input.
+    /// The conversation's visible rows, from the top of the window down, so
+    /// the banner opens at the top; empty rows fill the space above the
+    /// input until the conversation reaches it. A marker shows when scrolled
+    /// up, and a picture cut by the edge is left out rather than drawn over
+    /// the input.
     fn conversation(&mut self, columns: usize, rows: usize) -> Vec<Line> {
         let (mut lines, total) = self.transcript.visible(columns, self.scroll, rows);
         self.scroll = self.scroll.min(total.saturating_sub(rows));
@@ -200,8 +203,9 @@ impl Ui {
                 line.picture = None;
             }
         }
-        let mut padded = vec![Line::default(); rows.saturating_sub(lines.len())];
-        padded.extend(lines);
+        let blank_rows = rows.saturating_sub(lines.len());
+        let mut padded = lines;
+        padded.extend(vec![Line::default(); blank_rows]);
         if self.scroll > 0
             && let Some(last) = padded.last_mut()
         {
