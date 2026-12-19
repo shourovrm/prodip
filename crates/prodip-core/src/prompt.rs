@@ -6,29 +6,61 @@ use std::fmt::Write as _;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use crate::memory::LOCAL_INSTRUCTIONS;
 use crate::plugins::skills::Skill;
 
 const ROLE: &str = "You are Prodip, a coding agent in the user's terminal. \
 Use the tools to read, change and run things in the project. Work in small steps and check \
 each one, for example by running the tests. The user sees every tool call, so keep your \
-own messages short. Reply in the language the user writes in.";
+own messages short. Always answer in the language of the user's last message, also after \
+tool calls.";
 
-/// Builds the system prompt from the project's instructions and the skills.
+/// The section headings of the system prompt, in order, so `/context` can
+/// count each one.
+const SECTION_NAMES: [&str; 4] = [
+    "User instructions",
+    "Project instructions",
+    "Skills",
+    "Memory",
+];
+
+/// `/init` sends this as the user's message.
+pub const INIT_PROMPT: &str = "Study this repository: its build files, README, folder layout, \
+tests and a few typical source files. Then write a concise AGENTS.md in the project folder for \
+coding agents: the commands to build, test, lint and run; the layout, one line per folder; and \
+the conventions the code follows that are not obvious from one file. Leave out what any \
+developer knows. If AGENTS.md exists, update it instead: keep what is still true, fix what is \
+not, and add what is missing.";
+
+/// What the system prompt is built from.
+pub struct PromptParts<'a> {
+    pub project_dir: &'a Path,
+    /// The user's `AGENTS.md` for every project.
+    pub user_instructions: Option<&'a str>,
+    /// From [`project_instructions`].
+    pub project_instructions: Option<&'a str>,
+    pub skills: &'a [Skill],
+    /// From `memory::prompt_section`.
+    pub memory: Option<&'a str>,
+}
+
+/// Builds the system prompt: the role, then the parts least likely to
+/// change first.
 #[must_use]
-pub fn system_prompt(project_dir: &Path, instructions: Option<&str>, skills: &[Skill]) -> String {
-    let mut prompt = format!("{ROLE}\n\nProject folder: {}\n", project_dir.display());
-    if let Some(instructions) = instructions {
+pub fn system_prompt(parts: &PromptParts) -> String {
+    let [user, project, skills, memory] = SECTION_NAMES;
+    let mut prompt = format!(
+        "{ROLE}\n\nProject folder: {}\n",
+        parts.project_dir.display()
+    );
+    push_section(&mut prompt, user, parts.user_instructions);
+    push_section(&mut prompt, project, parts.project_instructions);
+    if !parts.skills.is_empty() {
         let _ = write!(
             prompt,
-            "\n# Project instructions\n{}\n",
-            instructions.trim()
+            "\n# {skills}\nBefore a task a skill covers, read its SKILL.md and follow it.\n"
         );
-    }
-    if !skills.is_empty() {
-        prompt.push_str(
-            "\n# Skills\nBefore a task a skill covers, read its SKILL.md and follow it.\n",
-        );
-        for skill in skills {
+        for skill in parts.skills {
             let _ = writeln!(
                 prompt,
                 "- {}: {} ({})",
@@ -38,14 +70,51 @@ pub fn system_prompt(project_dir: &Path, instructions: Option<&str>, skills: &[S
             );
         }
     }
+    push_section(&mut prompt, memory, parts.memory);
     prompt
 }
 
+fn push_section(prompt: &mut String, name: &str, text: Option<&str>) {
+    if let Some(text) = text {
+        let _ = write!(prompt, "\n# {name}\n{}\n", text.trim());
+    }
+}
+
+/// The system prompt cut into its named parts, for `/context`: "System
+/// prompt" for the start, then each section present.
+#[must_use]
+pub fn sections(prompt: &str) -> Vec<(&'static str, String)> {
+    let mut sections = vec![("System prompt", String::new())];
+    for line in prompt.lines() {
+        let heading = line.strip_prefix("# ");
+        if let Some(name) = SECTION_NAMES
+            .into_iter()
+            .find(|name| heading == Some(*name))
+        {
+            sections.push((name, String::new()));
+        }
+        if let Some((_, text)) = sections.last_mut() {
+            text.push_str(line);
+            text.push('\n');
+        }
+    }
+    sections
+}
+
 /// The project's instructions: `AGENTS.md`, or `CLAUDE.md` when there is no
-/// `AGENTS.md`. A `CLAUDE.md` that is only `@AGENTS.md`-style imports has its
-/// imported files read instead.
+/// `AGENTS.md`, followed by the personal `AGENTS.local.md`. A `CLAUDE.md`
+/// that is only `@AGENTS.md`-style imports has its imported files read instead.
 #[must_use]
 pub fn project_instructions(project_dir: &Path) -> Option<String> {
+    let shared = shared_instructions(project_dir);
+    let local = std::fs::read_to_string(project_dir.join(LOCAL_INSTRUCTIONS)).ok();
+    match (shared, local) {
+        (Some(shared), Some(local)) => Some(format!("{shared}\n{local}")),
+        (shared, local) => shared.or(local),
+    }
+}
+
+fn shared_instructions(project_dir: &Path) -> Option<String> {
     let agents = std::fs::read_to_string(project_dir.join("AGENTS.md"));
     if let Ok(text) = agents {
         return Some(text);
@@ -152,7 +221,47 @@ mod tests {
             description: "Work with PDFs".into(),
             path: "/s/pdf/SKILL.md".into(),
         }];
-        let prompt = system_prompt(Path::new("/p"), None, &skills);
+        let parts = PromptParts {
+            project_dir: Path::new("/p"),
+            user_instructions: None,
+            project_instructions: None,
+            skills: &skills,
+            memory: None,
+        };
+        let prompt = system_prompt(&parts);
         assert!(prompt.contains("- pdf: Work with PDFs (/s/pdf/SKILL.md)"));
+    }
+
+    #[test]
+    fn sections_come_in_order_and_can_be_told_apart() {
+        let parts = PromptParts {
+            project_dir: Path::new("/p"),
+            user_instructions: Some("mine"),
+            project_instructions: Some("# Title inside\nrules"),
+            skills: &[],
+            memory: Some("- [a](a.md) — note"),
+        };
+        let prompt = system_prompt(&parts);
+        let names: Vec<&str> = sections(&prompt).iter().map(|(name, _)| *name).collect();
+        assert_eq!(
+            names,
+            [
+                "System prompt",
+                "User instructions",
+                "Project instructions",
+                "Memory"
+            ]
+        );
+        assert!(sections(&prompt)[2].1.contains("# Title inside\nrules"));
+    }
+
+    #[test]
+    fn local_instructions_follow_the_project_ones() {
+        let dir = std::env::temp_dir().join(format!("prodip-prompt-local-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("AGENTS.md"), "shared").unwrap();
+        std::fs::write(dir.join(LOCAL_INSTRUCTIONS), "mine").unwrap();
+        assert_eq!(project_instructions(&dir).as_deref(), Some("shared\nmine"));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

@@ -16,6 +16,48 @@ pub enum Decision {
     Deny(String),
 }
 
+/// Commands that only read, allowed without asking as in Claude Code. They
+/// pass the same chaining check as allow rules, and deny and ask rules still
+/// win, so `ls; rm x` asks or is denied.
+pub const READ_ONLY_COMMANDS: &[&str] = &[
+    "Bash(ls *)",
+    "Bash(pwd *)",
+    "Bash(cat *)",
+    "Bash(head *)",
+    "Bash(tail *)",
+    "Bash(wc *)",
+    "Bash(file *)",
+    "Bash(stat *)",
+    "Bash(du *)",
+    "Bash(df *)",
+    "Bash(tree *)",
+    "Bash(which *)",
+    "Bash(rg *)",
+    "Bash(grep *)",
+    "Bash(find *)",
+    "Bash(git status *)",
+    "Bash(git log *)",
+    "Bash(git diff *)",
+    "Bash(git show *)",
+    "Bash(git branch *)",
+    "Bash(git blame *)",
+];
+
+/// Options that make a read-only command write files or run programs, so a
+/// command using one asks as any other would.
+const WRITING_OPTIONS: &[(&str, &[&str])] = &[
+    (
+        "find",
+        &[
+            "-exec", "-execdir", "-delete", "-ok", "-okdir", "-fprint", "-fprint0", "-fprintf",
+            "-fls",
+        ],
+    ),
+    ("rg", &["--pre"]),
+    ("tree", &["-o"]),
+    ("git", &["--output"]),
+];
+
 /// The rule offered as "Yes, and don't ask again", as in Claude Code.
 /// `keep` rules go to the project's `.prodip/config.local.toml`; the
 /// others, such as all edits, last only for the session.
@@ -81,6 +123,12 @@ impl SessionGrants {
         self.rules.push(rule);
     }
 
+    /// The rules allowed for this session, for `/permissions`.
+    #[must_use]
+    pub fn rules(&self) -> &[String] {
+        &self.rules
+    }
+
     pub fn mark_outside_content(&mut self) {
         self.read_outside_content = true;
     }
@@ -117,7 +165,10 @@ pub fn decide(
         project_dir,
     )
     .is_some();
-    if !allowed_by_rule && !grants.allows(request, project_dir) {
+    let allowed = allowed_by_rule
+        || is_read_only_command(request, project_dir)
+        || grants.allows(request, project_dir);
+    if !allowed {
         return decide_by_mode(config.mode, request.effect);
     }
     // Jonaki's rule: once outside content is in the conversation, it may
@@ -147,6 +198,32 @@ fn decide_by_mode(mode: Mode, effect: Effect) -> Decision {
         (Mode::Plan, _) => Decision::Deny("plan mode: read-only".to_string()),
         (Mode::Default | Mode::AcceptEdits, _) => Decision::Ask,
     }
+}
+
+fn is_read_only_command(request: &Request, project_dir: &Path) -> bool {
+    let listed = first_match(
+        READ_ONLY_COMMANDS,
+        request,
+        &allow_subjects(request),
+        project_dir,
+    );
+    listed.is_some() && !uses_writing_option(&request.subject)
+}
+
+/// Whether the command passes one of `WRITING_OPTIONS`; `--output=x`
+/// counts as `--output`.
+fn uses_writing_option(command: &str) -> bool {
+    let mut words = command.split_whitespace();
+    let Some(program) = words.next() else {
+        return false;
+    };
+    let Some((_, options)) = WRITING_OPTIONS.iter().find(|(name, _)| *name == program) else {
+        return false;
+    };
+    words.any(|word| {
+        let option = word.split('=').next().unwrap_or(word);
+        options.contains(&option)
+    })
 }
 
 /// Deny and ask rules see the whole command and each command chained in it,
@@ -179,12 +256,13 @@ fn allow_subjects(request: &Request) -> Vec<&str> {
 
 /// The first rule that matches the request's tool and any of the subjects.
 fn first_match<'a>(
-    rules: &'a [String],
+    rules: &'a [impl AsRef<str>],
     request: &Request,
     subjects: &[&str],
     project_dir: &Path,
 ) -> Option<&'a str> {
     for rule in rules {
+        let rule = rule.as_ref();
         let (tool, pattern) = parse_rule(rule);
         if tool != request.tool {
             continue;
@@ -323,6 +401,11 @@ mod tests {
             (
                 &rules,
                 request("Bash", "git status", Effect::Execute),
+                Decision::Allow,
+            ),
+            (
+                &rules,
+                request("Bash", "make", Effect::Execute),
                 Decision::Ask,
             ),
             (
@@ -428,6 +511,40 @@ mod tests {
     }
 
     #[test]
+    fn read_only_commands_run_unless_chained_writing_or_ruled_out() {
+        let project = Path::new("/work/app");
+        let rules = config(Mode::Default, &[], &["Bash(git diff *)"], &["Bash(rm *)"]);
+        let plan = PermissionsConfig {
+            mode: Mode::Plan,
+            ..rules.clone()
+        };
+        let grants = SessionGrants::new();
+        let decided = |config: &PermissionsConfig, command: &str| {
+            decide(
+                &request("Bash", command, Effect::Execute),
+                config,
+                &grants,
+                project,
+            )
+        };
+        assert_eq!(decided(&rules, "ls -la src"), Decision::Allow);
+        assert_eq!(decided(&rules, "pwd"), Decision::Allow);
+        assert_eq!(decided(&rules, "find . -name '*.rs'"), Decision::Allow);
+        assert_eq!(decided(&rules, "find . -name x -delete"), Decision::Ask);
+        assert_eq!(decided(&rules, "git log --output=x"), Decision::Ask);
+        assert_eq!(decided(&rules, "cat a | sh"), Decision::Ask);
+        assert_eq!(decided(&rules, "git diff HEAD"), Decision::Ask);
+        assert_eq!(
+            decided(&rules, "ls; rm -rf x"),
+            Decision::Deny("denied by the rule Bash(rm *)".to_string())
+        );
+        assert_eq!(
+            decided(&plan, "ls"),
+            Decision::Deny("plan mode: read-only".to_string())
+        );
+    }
+
+    #[test]
     fn grants_allow_until_outside_content_makes_network_calls_ask() {
         let project = Path::new("/work/app");
         let rules = config(
@@ -443,6 +560,7 @@ mod tests {
         assert_eq!(decide(&upload, &rules, &grants, project), Decision::Ask);
         grants.allow("Bash(curl *)".to_string());
         grants.allow("Bash(rm *)".to_string());
+        assert_eq!(grants.rules(), ["Bash(curl *)", "Bash(rm *)"]);
         assert_eq!(decide(&upload, &rules, &grants, project), Decision::Allow);
         assert_eq!(
             decide(&remove, &rules, &grants, project),

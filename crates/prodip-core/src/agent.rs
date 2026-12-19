@@ -3,6 +3,7 @@
 //! Every step is saved to the session and reported to the screen as an
 //! `Event` the moment it happens.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::SystemTime;
@@ -16,10 +17,11 @@ use crate::message::{Message, Part, Role, ToolCall, Usage};
 use crate::openrouter::Client;
 use crate::permissions::{self, Decision, SessionGrants, Suggestion};
 use crate::plugins::hooks::{HookEvent, HookOutcome, Hooks};
+use crate::question::Question;
 use crate::session::Session;
 use crate::tool::{Effect, Request, Tool, ToolContext, ToolOutput};
 use crate::tools::resolve_path;
-use crate::{Error, Result, compact, prompt};
+use crate::{Error, Result, compact, prompt, title};
 
 /// What the screen hears about a run, in order.
 #[derive(Debug)]
@@ -43,6 +45,15 @@ pub enum Event {
     Notice(String),
     /// The conversation was compacted; the usage is the summary's.
     Compacted(Usage),
+    /// The model asks the user to choose. The reply holds one answer per
+    /// question, several choices joined with ", "; `None` when the user
+    /// dismissed the questions.
+    Question {
+        questions: Vec<Question>,
+        reply: oneshot::Sender<Option<Vec<String>>>,
+    },
+    /// The session got a title.
+    Title(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -73,6 +84,9 @@ pub struct Agent {
     pub context_window: Option<u64>,
     /// The prompt size of the last model call; 0 after a compaction.
     pub last_prompt_tokens: u64,
+    /// Usage summed per model over chat calls, compactions and titles, for
+    /// `/cost`. A subagent's usage stays in the subagent.
+    pub usage_by_model: BTreeMap<String, Usage>,
 }
 
 /// How a run ended.
@@ -115,6 +129,7 @@ impl Agent {
                     events,
                 )
                 .await;
+                self.name_session(events).await;
                 return Ok(Outcome::Answered);
             }
             if self.run_calls(&calls, events).await? == Outcome::Denied {
@@ -131,7 +146,7 @@ impl Agent {
     }
 
     /// Replaces the conversation with a summary written by the background
-    /// model, or the main model when none is set.
+    /// model.
     ///
     /// # Errors
     /// Fails when there is nothing to compact, the model cannot be reached,
@@ -141,19 +156,15 @@ impl Agent {
         if self.messages.is_empty() {
             return Err(Error::new("nothing to compact yet"));
         }
-        let model = self
-            .config
-            .background_model
-            .clone()
-            .unwrap_or_else(|| self.model.clone());
+        let model = self.config.background_model.clone();
         let request = compact::summary_request(&self.messages, focus);
         let summary =
             compact::summarize(&self.client, &model, &self.config.openrouter, &request).await?;
         events.send(Event::Compacted(summary.usage)).ok();
         if let Some(session) = &mut self.session {
             session.append_compaction(&summary.text)?;
-            session.append_usage(&summary.usage)?;
         }
+        self.add_usage(&model, summary.usage)?;
         self.messages = vec![compact::summary_message(&summary.text)];
         self.last_prompt_tokens = 0;
         Ok(())
@@ -194,15 +205,81 @@ impl Agent {
         window
     }
 
+    /// Gives a session without a title one, written by the background
+    /// model. A failure is only a notice: the answer is already there.
+    async fn name_session(&mut self, events: &Events) {
+        let untitled = self
+            .session
+            .as_ref()
+            .is_some_and(|session| !session.has_title());
+        if !untitled {
+            return;
+        }
+        let event = match self.write_title().await {
+            Ok(title) => Event::Title(title),
+            Err(error) => Event::Notice(format!("The session got no title: {error}")),
+        };
+        events.send(event).ok();
+    }
+
+    async fn write_title(&mut self) -> Result<String> {
+        let model = self.config.background_model.clone();
+        let exchange = first_exchange(&self.messages);
+        let title =
+            title::generate(&self.client, &model, &self.config.openrouter, &exchange).await?;
+        self.add_usage(&model, title.usage)?;
+        if let Some(session) = &mut self.session {
+            session.set_title(&title.text)?;
+        }
+        Ok(title.text)
+    }
+
+    /// Counts a model call for `/cost` and saves it to the session.
+    fn add_usage(&mut self, model: &str, usage: Usage) -> Result<()> {
+        *self.usage_by_model.entry(model.to_string()).or_default() += usage;
+        if let Some(session) = &mut self.session {
+            session.append_usage(&usage)?;
+        }
+        Ok(())
+    }
+
     /// The system prompt and tool schemas, roughly counted.
     #[must_use]
     pub fn estimated_prompt_tokens(&self) -> u64 {
-        let mut text = self.system_prompt.clone();
+        prompt::estimate_tokens(&self.system_prompt) + prompt::estimate_tokens(&self.tool_schemas())
+    }
+
+    /// Estimated tokens of each part of the next prompt, for `/context`:
+    /// the system prompt's sections, the tool schemas and the messages.
+    #[must_use]
+    pub fn context_breakdown(&self) -> Vec<(String, u64)> {
+        let mut parts: Vec<(String, u64)> = prompt::sections(&self.system_prompt)
+            .into_iter()
+            .map(|(name, text)| (name.to_string(), prompt::estimate_tokens(&text)))
+            .collect();
+        parts.push((
+            "Tool schemas".to_string(),
+            prompt::estimate_tokens(&self.tool_schemas()),
+        ));
+        let mut messages = String::new();
+        for message in &self.messages {
+            messages.push_str(&message.text());
+            for call in &message.tool_calls {
+                messages.push_str(&call.name);
+                messages.push_str(&call.arguments);
+            }
+        }
+        parts.push(("Messages".to_string(), prompt::estimate_tokens(&messages)));
+        parts
+    }
+
+    fn tool_schemas(&self) -> String {
+        let mut text = String::new();
         for tool in &self.tools {
             text.push_str(tool.description());
             text.push_str(&tool.parameters().to_string());
         }
-        prompt::estimate_tokens(&text)
+        text
     }
 
     async fn ask_model(&mut self, events: &Events) -> Result<Message> {
@@ -233,9 +310,8 @@ impl Agent {
             .await?;
         events.send(Event::Usage(answer.usage)).ok();
         self.last_prompt_tokens = answer.usage.prompt_tokens;
-        if let Some(session) = &mut self.session {
-            session.append_usage(&answer.usage)?;
-        }
+        let model = self.model.clone();
+        self.add_usage(&model, answer.usage)?;
         Ok(answer.message)
     }
 
@@ -451,6 +527,21 @@ fn absolute_subject(mut request: Request, project_dir: &Path) -> Request {
     request
 }
 
+/// The first user message and the latest answer, cut short, for the title.
+fn first_exchange(messages: &[Message]) -> String {
+    let question = messages
+        .iter()
+        .find(|message| message.role == Role::User)
+        .map(Message::text)
+        .unwrap_or_default();
+    let answer = messages.last().map(Message::text).unwrap_or_default();
+    format!(
+        "User: {}\nAssistant: {}",
+        compact::cut(&question, 2_000),
+        compact::cut(&answer, 2_000)
+    )
+}
+
 fn with_date(mut message: Message) -> Message {
     if message.role != Role::User {
         return message;
@@ -498,12 +589,14 @@ mod tests {
                     enabled: false,
                     ..SandboxConfig::default()
                 },
+                events: None,
             },
             system_prompt: "test".into(),
             messages: Vec::new(),
             session: None,
             context_window: None,
             last_prompt_tokens: 0,
+            usage_by_model: BTreeMap::new(),
         }
     }
 
@@ -564,6 +657,40 @@ mod tests {
         assert!(agent.messages[2].text().contains("denied"));
         assert!(!project.join("x").exists());
         std::fs::remove_dir_all(&project).unwrap();
+    }
+
+    #[tokio::test]
+    async fn the_first_answer_names_the_session_and_usage_is_counted_per_model() {
+        let project = temp_project("title");
+        let url = serve_sequence(vec![text_stream("Hi."), text_stream("A greeting")]).await;
+        let mut agent = agent_for(&url, &project);
+        let session = Session::create(&project.join("sessions"), &project, "m/x").unwrap();
+        agent.session = Some(session);
+        let (sender, mut receiver) = mpsc::unbounded_channel();
+        agent.send(Message::user("hello"), &sender).await.unwrap();
+        drop(sender);
+        let mut titles = Vec::new();
+        while let Some(event) = receiver.recv().await {
+            titles.extend(match event {
+                Event::Title(text) => Some(text),
+                _ => None,
+            });
+        }
+        assert_eq!(titles, ["A greeting"]);
+        assert!(agent.session.as_ref().unwrap().has_title());
+        let models: Vec<&String> = agent.usage_by_model.keys().collect();
+        assert_eq!(models, ["m/x", crate::config::DEFAULT_MODEL]);
+        std::fs::remove_dir_all(&project).unwrap();
+    }
+
+    #[test]
+    fn the_context_breakdown_names_each_part() {
+        let mut agent = agent_for("http://unused", Path::new("/tmp"));
+        agent.messages.push(Message::user("x".repeat(400)));
+        let breakdown = agent.context_breakdown();
+        let names: Vec<&str> = breakdown.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(names, ["System prompt", "Tool schemas", "Messages"]);
+        assert_eq!(breakdown[2].1, 100);
     }
 
     #[test]

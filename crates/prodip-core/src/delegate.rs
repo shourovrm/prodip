@@ -3,6 +3,7 @@
 //! permission prompts and tool steps still reach the screen; its text does
 //! not, because only the answer matters to the main conversation.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use serde_json::{Value, json};
@@ -72,8 +73,8 @@ type picks the model from config subagent_models."
                 .get("type")
                 .and_then(Value::as_str)
                 .unwrap_or("general");
-            let mut subagent = self.subagent(kind, context);
             let (sender, receiver) = mpsc::unbounded_channel();
+            let mut subagent = self.subagent(kind, context, &sender);
             let forwarding = tokio::spawn(forward_steps(receiver, self.events.clone()));
             let result = subagent.send(Message::user(task), &sender).await;
             drop(sender);
@@ -88,7 +89,9 @@ type picks the model from config subagent_models."
 }
 
 impl Delegate {
-    fn subagent(&self, kind: &str, context: &ToolContext) -> Agent {
+    /// A subagent whose questions go through `events`, and so through
+    /// `forward_steps`, when the main agent has a user to ask.
+    fn subagent(&self, kind: &str, context: &ToolContext, events: &Events) -> Agent {
         let model = self
             .config
             .subagent_models
@@ -103,7 +106,10 @@ impl Delegate {
             hooks: Arc::clone(&self.hooks),
             grants: SessionGrants::new(),
             mode: self.config.permissions.mode,
-            context: context.clone(),
+            context: ToolContext {
+                events: context.events.as_ref().map(|_| events.clone()),
+                ..context.clone()
+            },
             system_prompt: format!(
                 "{SUBAGENT_PROMPT}\n\nProject folder: {}",
                 context.project_dir.display()
@@ -112,6 +118,7 @@ impl Delegate {
             session: None,
             context_window: None,
             last_prompt_tokens: 0,
+            usage_by_model: BTreeMap::new(),
         }
     }
 }
@@ -122,6 +129,7 @@ async fn forward_steps(mut receiver: mpsc::UnboundedReceiver<Event>, events: Eve
         let keep = matches!(
             event,
             Event::PermissionNeeded { .. }
+                | Event::Question { .. }
                 | Event::ToolStarted(_)
                 | Event::ToolFinished { .. }
                 | Event::Usage(_)

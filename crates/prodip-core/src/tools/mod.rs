@@ -1,7 +1,9 @@
 //! The tools every session has. Everything else comes from skills, MCP
 //! servers, the media tools or web search.
 
+mod ask_user;
 mod bash;
+mod diff;
 mod edit;
 mod propose_skill;
 mod read;
@@ -17,6 +19,7 @@ use serde_json::Value;
 
 use crate::tool::Tool;
 
+pub use ask_user::AskUser;
 pub use bash::Bash;
 pub use edit::Edit;
 pub use propose_skill::ProposeSkill;
@@ -42,6 +45,7 @@ pub fn built_in(output_limit: usize, bash_timeout_secs: u64) -> Vec<Arc<dyn Tool
             http: reqwest::Client::new(),
         }),
         Arc::new(ProposeSkill),
+        Arc::new(AskUser),
     ]
 }
 

@@ -242,7 +242,7 @@ async fn send(
     Ok((status, response.text().await?))
 }
 
-fn name(service: SearchService) -> &'static str {
+pub(crate) fn name(service: SearchService) -> &'static str {
     match service {
         SearchService::Tavily => "Tavily",
         SearchService::Serper => "Serper",
@@ -251,7 +251,7 @@ fn name(service: SearchService) -> &'static str {
     }
 }
 
-fn key_env(service: SearchService) -> &'static str {
+pub(crate) fn key_env(service: SearchService) -> &'static str {
     match service {
         SearchService::Tavily => "TAVILY_API_KEY",
         SearchService::Serper => "SERPER_API_KEY",
@@ -526,6 +526,7 @@ mod tests {
             project_dir: PathBuf::from("/tmp"),
             session_dir: PathBuf::from("/tmp"),
             sandbox: SandboxConfig::default(),
+            events: None,
         }
     }
 

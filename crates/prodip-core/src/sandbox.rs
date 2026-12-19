@@ -122,7 +122,8 @@ fn expand_home(folder: &str, home: &Path) -> PathBuf {
     }
 }
 
-fn find_program(name: &str) -> Option<PathBuf> {
+/// The program's path in `$PATH`, as `which` finds it.
+pub(crate) fn find_program(name: &str) -> Option<PathBuf> {
     let search_path = env::var_os("PATH")?;
     env::split_paths(&search_path)
         .map(|dir| dir.join(name))

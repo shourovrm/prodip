@@ -139,7 +139,8 @@ pub fn transcript(messages: &[Message]) -> String {
     out
 }
 
-fn cut(text: &str, limit: usize) -> String {
+/// The first `limit` characters of `text`, marked when cut.
+pub(crate) fn cut(text: &str, limit: usize) -> String {
     match text.char_indices().nth(limit) {
         Some((cut_at, _)) => format!("{} […]", &text[..cut_at]),
         None => text.to_string(),

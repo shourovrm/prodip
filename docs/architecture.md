@@ -163,6 +163,23 @@ github/
 
 Plugins cannot change the screen.
 
+### Remote MCP servers
+
+Prodip's MCP client speaks stdio only: it starts each server as a child
+process and talks to it over stdin and stdout. A remote server, one reached
+over HTTP, is added the way pi adds one: through a bridge command that runs
+locally, speaks stdio to Prodip and HTTP to the server. `mcp-remote` is
+such a bridge, and it also handles the server's OAuth login:
+
+```toml
+[mcp.example]
+command = "npx"
+args = ["-y", "mcp-remote", "https://example.com/mcp"]
+```
+
+This keeps HTTP transports and OAuth out of the binary; a server that
+needs them costs one `npx` process instead.
+
 ## Updates
 
 | What | Command | How |

@@ -2,7 +2,7 @@
 
 use serde_json::{Value, json};
 
-use super::{path_argument, required_str};
+use super::{diff, path_argument, required_str};
 use crate::tool::{BoxFuture, Effect, Request, Tool, ToolContext, ToolOutput};
 
 pub struct Edit;
@@ -54,9 +54,12 @@ impl Tool for Edit {
                 Ok(changed) => changed,
                 Err(message) => return ToolOutput::error(format!("{}: {message}", path.display())),
             };
-            match tokio::fs::write(&path, changed).await {
-                Ok(()) => ToolOutput::text(format!("Edited {}", path.display())),
-                Err(error) => ToolOutput::error(format!("{}: {error}", path.display())),
+            if let Err(error) = tokio::fs::write(&path, &changed).await {
+                return ToolOutput::error(format!("{}: {error}", path.display()));
+            }
+            ToolOutput {
+                diff: diff::unified(&diff::label(&path, &context.project_dir), &text, &changed),
+                ..ToolOutput::text(format!("Edited {}", path.display()))
             }
         })
     }

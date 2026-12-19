@@ -2,6 +2,7 @@
 //! format: every line has an `id` and a `parentId`, so one file can hold
 //! branches. A crash loses at most the line being written (decision D-010).
 
+use std::fmt::Write as _;
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -53,6 +54,8 @@ pub struct Session {
     path: PathBuf,
     file: File,
     last_id: Option<String>,
+    /// Whether the file holds a title entry.
+    titled: bool,
 }
 
 /// One line of the session list.
@@ -63,6 +66,8 @@ pub struct Summary {
     /// The title, or else the first user message, cut to 80 characters.
     pub title: String,
     pub modified: SystemTime,
+    /// Messages in the file, on every branch.
+    pub message_count: usize,
 }
 
 /// One search result.
@@ -79,19 +84,12 @@ impl Session {
     /// # Errors
     /// Fails when the folder or the file cannot be created or written.
     pub fn create(sessions_dir: &Path, project_dir: &Path, model: &str) -> Result<Self> {
-        fs::create_dir_all(sessions_dir).context(format!("creating {}", sessions_dir.display()))?;
-        let id = new_id();
-        let short_id = &id[id.len().saturating_sub(8)..];
-        let path = sessions_dir.join(format!("{}-{short_id}.jsonl", now_ms()));
-        let file = OpenOptions::new()
-            .create_new(true)
-            .append(true)
-            .open(&path)
-            .context(format!("creating {}", path.display()))?;
+        let (path, file) = create_file(sessions_dir)?;
         let mut session = Self {
             path,
             file,
             last_id: None,
+            titled: false,
         };
         session.append(EntryKind::Header {
             project: project_dir.to_path_buf(),
@@ -118,10 +116,14 @@ impl Session {
                 .context(format!("cutting the torn last line of {}", path.display()))?;
         }
         let last_id = entries.last().map(|entry| entry.id.clone());
+        let titled = entries
+            .iter()
+            .any(|entry| matches!(entry.kind, EntryKind::Title { .. }));
         let session = Self {
             path: path.to_path_buf(),
             file,
             last_id,
+            titled,
         };
         Ok((session, entries))
     }
@@ -153,7 +155,14 @@ impl Session {
     pub fn set_title(&mut self, title: &str) -> Result<()> {
         self.append(EntryKind::Title {
             title: title.to_string(),
-        })
+        })?;
+        self.titled = true;
+        Ok(())
+    }
+
+    #[must_use]
+    pub fn has_title(&self) -> bool {
+        self.titled
     }
 
     #[must_use]
@@ -190,28 +199,111 @@ impl Session {
     }
 }
 
-/// The messages on the branch that ends at the last entry, oldest first. A
-/// compaction stands for everything before it, so the walk stops there.
-#[must_use]
-pub fn messages_on_branch(entries: &[Entry]) -> Vec<Message> {
-    let mut messages = Vec::new();
+/// Creates a new, empty file named `<unix-ms>-<short id>.jsonl`.
+fn create_file(sessions_dir: &Path) -> Result<(PathBuf, File)> {
+    fs::create_dir_all(sessions_dir).context(format!("creating {}", sessions_dir.display()))?;
+    let id = new_id();
+    let short_id = &id[id.len().saturating_sub(8)..];
+    let path = sessions_dir.join(format!("{}-{short_id}.jsonl", now_ms()));
+    let file = OpenOptions::new()
+        .create_new(true)
+        .append(true)
+        .open(&path)
+        .context(format!("creating {}", path.display()))?;
+    Ok((path, file))
+}
+
+/// The entries on the branch that ends at the last entry, oldest first.
+fn branch(entries: &[Entry]) -> Vec<&Entry> {
+    let mut branch = Vec::new();
     let mut next_id = entries.last().map(|entry| entry.id.as_str());
     while let Some(id) = next_id {
         let Some(entry) = entries.iter().rev().find(|entry| entry.id == id) else {
             break;
         };
-        match &entry.kind {
-            EntryKind::Message { message } => messages.push(message.clone()),
-            EntryKind::Compaction { summary } => {
-                messages.push(compact::summary_message(summary));
-                break;
-            }
-            _ => {}
-        }
+        branch.push(entry);
         next_id = entry.parent_id.as_deref();
     }
-    messages.reverse();
+    branch.reverse();
+    branch
+}
+
+/// The messages on the branch that ends at the last entry, oldest first. A
+/// compaction stands for everything before it, so they start there.
+#[must_use]
+pub fn messages_on_branch(entries: &[Entry]) -> Vec<Message> {
+    let branch = branch(entries);
+    let start = branch
+        .iter()
+        .rposition(|entry| matches!(entry.kind, EntryKind::Compaction { .. }))
+        .unwrap_or(0);
+    let mut messages = Vec::new();
+    for entry in &branch[start..] {
+        match &entry.kind {
+            EntryKind::Message { message } => messages.push(message.clone()),
+            EntryKind::Compaction { summary } => messages.push(compact::summary_message(summary)),
+            _ => {}
+        }
+    }
     messages
+}
+
+/// Copies the current branch into a new file beside the old one, for
+/// `/fork`, and opens it.
+///
+/// # Errors
+/// Fails when either file cannot be read or written.
+pub fn fork(path: &Path) -> Result<(Session, Vec<Entry>)> {
+    let entries = read_entries(path)?;
+    let sessions_dir = path
+        .parent()
+        .context(format!("{} has no folder", path.display()))?;
+    let (new_path, mut file) = create_file(sessions_dir)?;
+    let mut text = String::new();
+    for entry in branch(&entries) {
+        text.push_str(&serde_json::to_string(entry).context("encoding a session entry")?);
+        text.push('\n');
+    }
+    file.write_all(text.as_bytes())
+        .context(format!("writing {}", new_path.display()))?;
+    drop(file);
+    Session::open(&new_path)
+}
+
+/// The conversation as markdown, for `/export`: the title, then the user's
+/// and the assistant's messages, with each tool call on one line.
+#[must_use]
+pub fn to_markdown(entries: &[Entry]) -> String {
+    let mut markdown = format!("# {}\n", title_of(entries));
+    for message in messages_on_branch(entries) {
+        let heading = match message.role {
+            Role::User => "User",
+            Role::Assistant => "Assistant",
+            Role::System | Role::Tool => continue,
+        };
+        let text = message.text();
+        if !text.trim().is_empty() {
+            let _ = write!(markdown, "\n## {heading}\n\n{}\n", text.trim());
+        }
+        for call in &message.tool_calls {
+            let arguments = compact::cut(&call.arguments, 100);
+            let _ = write!(markdown, "\n- `{}({arguments})`\n", call.name);
+        }
+    }
+    markdown
+}
+
+/// Deletes the session file and the folder of files it generated.
+///
+/// # Errors
+/// Fails when either cannot be removed.
+pub fn delete(path: &Path) -> Result<()> {
+    fs::remove_file(path).context(format!("deleting {}", path.display()))?;
+    let files_dir = path.with_extension("");
+    if files_dir.exists() {
+        fs::remove_dir_all(&files_dir).context(format!("deleting {}", files_dir.display()))?;
+    }
+    Ok(())
 }
 
 /// Every session in the folder, newest first.
@@ -225,11 +317,16 @@ pub fn list(sessions_dir: &Path) -> Result<Vec<Summary>> {
         let modified = fs::metadata(&path)
             .and_then(|metadata| metadata.modified())
             .context(format!("reading the time of {}", path.display()))?;
+        let message_count = entries
+            .iter()
+            .filter(|entry| matches!(entry.kind, EntryKind::Message { .. }))
+            .count();
         summaries.push(Summary {
             project: project_of(&entries),
             title: title_of(&entries),
             path,
             modified,
+            message_count,
         });
     }
     summaries.sort_by_key(|summary| std::cmp::Reverse(summary.modified));
@@ -439,6 +536,79 @@ mod tests {
     }
 
     #[test]
+    fn titles_are_tracked_across_opening() {
+        let dir = temp_dir("titled");
+        let mut session = Session::create(&dir, Path::new("/w"), "a/model").unwrap();
+        assert!(!session.has_title());
+        session.set_title("Named").unwrap();
+        assert!(session.has_title());
+        let (reopened, _) = Session::open(session.path()).unwrap();
+        assert!(reopened.has_title());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_fork_copies_the_branch_and_delete_removes_it() {
+        let dir = temp_dir("fork");
+        let mut session = Session::create(&dir, Path::new("/w"), "a/model").unwrap();
+        session.append_message(&Message::user("hello")).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        let (mut fork_session, entries) = fork(session.path()).unwrap();
+        assert_ne!(fork_session.path(), session.path());
+        assert_eq!(messages_on_branch(&entries), [Message::user("hello")]);
+        fork_session.append_message(&Message::user("more")).unwrap();
+        let (_, original) = Session::open(session.path()).unwrap();
+        assert_eq!(original.len(), 2);
+        let fork_path = fork_session.path().to_path_buf();
+        fs::create_dir_all(fork_session.files_dir()).unwrap();
+        delete(&fork_path).unwrap();
+        assert!(!fork_path.exists());
+        assert!(!fork_path.with_extension("").exists());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn markdown_export_has_the_title_messages_and_calls() {
+        let mut entries = Vec::new();
+        let kinds = [
+            EntryKind::Message {
+                message: Message::user("Fix it"),
+            },
+            EntryKind::Message {
+                message: Message::assistant(
+                    "",
+                    vec![crate::message::ToolCall {
+                        id: "c".into(),
+                        name: "read".into(),
+                        arguments: "{\"path\":\"a\"}".into(),
+                    }],
+                ),
+            },
+            EntryKind::Message {
+                message: Message::tool_result("c", "contents"),
+            },
+            EntryKind::Message {
+                message: Message::assistant("Done.", Vec::new()),
+            },
+            EntryKind::Title {
+                title: "Fix".into(),
+            },
+        ];
+        for (index, kind) in kinds.into_iter().enumerate() {
+            entries.push(Entry {
+                id: index.to_string(),
+                parent_id: index.checked_sub(1).map(|parent| parent.to_string()),
+                time_ms: 0,
+                kind,
+            });
+        }
+        assert_eq!(
+            to_markdown(&entries),
+            "# Fix\n\n## User\n\nFix it\n\n- `read({\"path\":\"a\"})`\n\n## Assistant\n\nDone.\n"
+        );
+    }
+
+    #[test]
     fn a_torn_last_line_is_skipped_and_cut() {
         let dir = temp_dir("torn");
         let mut session = Session::create(&dir, Path::new("/work/app"), "a/model").unwrap();
@@ -501,6 +671,7 @@ mod tests {
 
         let summaries = list(&dir).unwrap();
         assert_eq!(summaries.len(), 2);
+        assert_eq!(summaries[1].message_count, 1);
         assert_eq!(summaries[0].title, "Greeting");
         assert_eq!(summaries[1].title, "Explain the Parser module");
         let latest = latest_for_project(&dir, Path::new("/work/one")).unwrap();

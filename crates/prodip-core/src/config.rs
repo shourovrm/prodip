@@ -14,13 +14,19 @@ pub use toml::Value;
 
 use crate::{Context, Result, paths};
 
+/// The model a fresh install talks to, and the cheap one for titles and
+/// summaries.
+pub const DEFAULT_MODEL: &str = "qwen/qwen4-35b-a3b";
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
     /// The `OpenRouter` model id for the conversation.
     pub model: String,
-    /// A cheap model for titles and summaries; the main model when unset.
-    pub background_model: Option<String>,
+    /// A cheap model for session titles and compaction summaries.
+    pub background_model: String,
+    /// The models the user pinned, which `/model` offers.
+    pub scoped_models: Vec<String>,
     /// Subagent type, such as `"explore"`, to the model it uses.
     pub subagent_models: BTreeMap<String, String>,
     pub openrouter: OpenRouterConfig,
@@ -45,8 +51,9 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
-            model: "qwen/qwen4-35b-a3b".to_string(),
-            background_model: None,
+            model: DEFAULT_MODEL.to_string(),
+            background_model: DEFAULT_MODEL.to_string(),
+            scoped_models: vec![DEFAULT_MODEL.to_string()],
             subagent_models: BTreeMap::new(),
             openrouter: OpenRouterConfig::default(),
             models: BTreeMap::new(),
@@ -434,6 +441,29 @@ pub fn add_local_allow_rule(project_dir: &Path, rule: &str) -> Result<()> {
     })
 }
 
+/// Removes an allow rule from the project's `.prodip/config.local.toml`.
+/// Returns whether the rule was there.
+///
+/// # Errors
+/// Fails when the file cannot be read, parsed or written.
+pub fn remove_local_allow_rule(project_dir: &Path, rule: &str) -> Result<bool> {
+    let path = project_dir.join(".prodip/config.local.toml");
+    let mut removed = false;
+    update_file(&path, |table| {
+        let allow = table
+            .get_mut("permissions")
+            .and_then(|permissions| permissions.get_mut("allow"))
+            .and_then(Value::as_array_mut);
+        if let Some(allow) = allow {
+            let before = allow.len();
+            allow.retain(|kept| kept.as_str() != Some(rule));
+            removed = allow.len() < before;
+        }
+        Ok(())
+    })?;
+    Ok(removed)
+}
+
 /// Sets one value, such as `compact.at_percent`, in the user's config file.
 /// The file is rewritten, so its comments are not kept.
 ///
@@ -513,6 +543,19 @@ mod tests {
         assert_eq!(config.model, "b/two");
         assert_eq!(config.permissions.mode, Mode::AcceptEdits);
         assert_eq!(config.permissions.deny, ["Read(./.env)", "Bash(rm *)"]);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn local_allow_rules_are_added_and_removed() {
+        let dir = std::env::temp_dir().join(format!("prodip-config-rules-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        add_local_allow_rule(&dir, "Bash(make *)").unwrap();
+        add_local_allow_rule(&dir, "Bash(just *)").unwrap();
+        assert!(remove_local_allow_rule(&dir, "Bash(make *)").unwrap());
+        assert!(!remove_local_allow_rule(&dir, "Bash(make *)").unwrap());
+        let config = Config::from_files(&[dir.join(".prodip/config.local.toml")]).unwrap();
+        assert_eq!(config.permissions.allow, ["Bash(just *)"]);
         fs::remove_dir_all(&dir).unwrap();
     }
 

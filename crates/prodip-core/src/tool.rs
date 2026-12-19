@@ -7,6 +7,7 @@ use std::pin::Pin;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::agent::Events;
 use crate::config::SandboxConfig;
 use crate::message::Part;
 
@@ -42,6 +43,8 @@ pub struct ToolOutput {
     pub is_error: bool,
     /// Images for the model, such as a picture `read` opened.
     pub images: Vec<Part>,
+    /// What an edit changed, in the format `markdown::render_diff` reads.
+    pub diff: Option<String>,
 }
 
 impl ToolOutput {
@@ -56,7 +59,7 @@ impl ToolOutput {
         Self {
             text: text.into(),
             is_error: true,
-            images: Vec::new(),
+            ..Self::default()
         }
     }
 }
@@ -69,6 +72,9 @@ pub struct ToolContext {
     /// Where generated files (images, videos) of this session go.
     pub session_dir: PathBuf,
     pub sandbox: SandboxConfig,
+    /// Where `ask_user` sends its questions; `None` when no user can answer,
+    /// as in a headless run.
+    pub events: Option<Events>,
 }
 
 pub trait Tool: Send + Sync {

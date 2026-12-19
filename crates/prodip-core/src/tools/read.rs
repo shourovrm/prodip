@@ -72,8 +72,8 @@ fn image_output(bytes: &[u8], path: &std::path::Path) -> ToolOutput {
     match images::image_part(bytes) {
         Ok(part) => ToolOutput {
             text: format!("{} is attached as an image.", path.display()),
-            is_error: false,
             images: vec![part],
+            ..ToolOutput::default()
         },
         Err(error) => ToolOutput::error(format!("{}: {error}", path.display())),
     }

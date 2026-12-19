@@ -352,6 +352,7 @@ mod tests {
             project_dir: std::env::temp_dir(),
             session_dir,
             sandbox: SandboxConfig::default(),
+            events: None,
         }
     }
 

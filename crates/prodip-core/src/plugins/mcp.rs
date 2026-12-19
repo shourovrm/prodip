@@ -259,6 +259,7 @@ for line in sys.stdin:
             project_dir: std::env::temp_dir(),
             session_dir: std::env::temp_dir(),
             sandbox: SandboxConfig::default(),
+            events: None,
         }
     }
 

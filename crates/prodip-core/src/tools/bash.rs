@@ -120,7 +120,7 @@ fn format_output(output: &std::process::Output) -> ToolOutput {
     ToolOutput {
         text,
         is_error: !success,
-        images: Vec::new(),
+        ..ToolOutput::default()
     }
 }
 
