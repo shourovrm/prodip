@@ -9,7 +9,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
-use toml::{Table, Value};
+use toml::Table;
+pub use toml::Value;
 
 use crate::{Context, Result, paths};
 
@@ -30,6 +31,8 @@ pub struct Config {
     /// stay out of the prompt; Prodip's own, plugin and project skills always load.
     pub claude_skills: Vec<String>,
     pub search: SearchConfig,
+    pub compact: CompactConfig,
+    pub statusline: StatusLineConfig,
     pub permissions: PermissionsConfig,
     pub sandbox: SandboxConfig,
     pub limits: Limits,
@@ -50,6 +53,8 @@ impl Default for Config {
             media: MediaConfig::default(),
             claude_skills: Vec::new(),
             search: SearchConfig::default(),
+            compact: CompactConfig::default(),
+            statusline: StatusLineConfig::default(),
             permissions: PermissionsConfig::default(),
             sandbox: SandboxConfig::default(),
             limits: Limits::default(),
@@ -114,6 +119,94 @@ pub struct MediaConfig {
     pub image_model: Option<String>,
     pub vector_model: Option<String>,
     pub video_model: Option<String>,
+}
+
+/// What the status line under the input shows, in this order.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct StatusLineConfig {
+    pub show: Vec<StatusItem>,
+}
+
+impl Default for StatusLineConfig {
+    fn default() -> Self {
+        Self {
+            show: vec![
+                StatusItem::Model,
+                StatusItem::Mode,
+                StatusItem::Context,
+                StatusItem::Cost,
+                StatusItem::Balance,
+                StatusItem::Month,
+            ],
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StatusItem {
+    Model,
+    Mode,
+    /// The share of the context window the last prompt filled.
+    Context,
+    /// This session's cost.
+    Cost,
+    /// The `OpenRouter` credit balance.
+    Balance,
+    Today,
+    Month,
+    /// What is left of the key's spending limit.
+    KeyLimit,
+}
+
+impl StatusItem {
+    pub const ALL: [Self; 8] = [
+        Self::Model,
+        Self::Mode,
+        Self::Context,
+        Self::Cost,
+        Self::Balance,
+        Self::Today,
+        Self::Month,
+        Self::KeyLimit,
+    ];
+
+    /// The name used in the config file.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Model => "model",
+            Self::Mode => "mode",
+            Self::Context => "context",
+            Self::Cost => "cost",
+            Self::Balance => "balance",
+            Self::Today => "today",
+            Self::Month => "month",
+            Self::KeyLimit => "key_limit",
+        }
+    }
+}
+
+/// When the conversation is compacted by itself, as in Claude Code.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct CompactConfig {
+    pub auto: bool,
+    /// Compact once the prompt fills this share of the context window.
+    pub at_percent: u8,
+    /// The window in tokens; read from `OpenRouter` when unset.
+    pub context_window: Option<u64>,
+}
+
+impl Default for CompactConfig {
+    fn default() -> Self {
+        Self {
+            auto: true,
+            at_percent: 50,
+            context_window: None,
+        }
+    }
 }
 
 /// Web search services, tried in this order. A service whose key is not set
@@ -316,6 +409,68 @@ pub fn trust(project_dir: &Path) -> Result<()> {
         .open(&list)
         .context(format!("opening {}", list.display()))?;
     writeln!(file, "{}", project_dir.to_string_lossy()).context("writing the trust list")
+}
+
+/// Adds an allow rule to the project's `.prodip/config.local.toml`, the file
+/// for one person's settings, as Claude Code's `settings.local.json` is.
+///
+/// # Errors
+/// Fails when the file cannot be read, parsed or written.
+pub fn add_local_allow_rule(project_dir: &Path, rule: &str) -> Result<()> {
+    let path = project_dir.join(".prodip/config.local.toml");
+    update_file(&path, |table| {
+        let permissions = table
+            .entry("permissions")
+            .or_insert_with(|| Value::Table(Table::new()))
+            .as_table_mut()
+            .context("[permissions] is not a table")?;
+        let allow = permissions
+            .entry("allow")
+            .or_insert_with(|| Value::Array(Vec::new()))
+            .as_array_mut()
+            .context("permissions.allow is not a list")?;
+        allow.push(Value::String(rule.to_string()));
+        Ok(())
+    })
+}
+
+/// Sets one value, such as `compact.at_percent`, in the user's config file.
+/// The file is rewritten, so its comments are not kept.
+///
+/// # Errors
+/// Fails when the file cannot be read, parsed or written.
+pub fn set_user_value(dotted_key: &str, value: Value) -> Result<()> {
+    let path = paths::config_dir()?.join("config.toml");
+    update_file(&path, |table| {
+        let mut keys: Vec<&str> = dotted_key.split('.').collect();
+        let last = keys.pop().context("an empty setting name")?;
+        let mut current = table;
+        for key in keys {
+            current = current
+                .entry(key)
+                .or_insert_with(|| Value::Table(Table::new()))
+                .as_table_mut()
+                .context(format!("[{key}] is not a table"))?;
+        }
+        current.insert(last.to_string(), value);
+        Ok(())
+    })
+}
+
+/// Reads a TOML file (empty when missing), changes it, and writes it back.
+fn update_file(path: &Path, change: impl FnOnce(&mut Table) -> Result<()>) -> Result<()> {
+    let mut table: Table = if path.exists() {
+        let text = fs::read_to_string(path).context(format!("reading {}", path.display()))?;
+        toml::from_str(&text).context(format!("parsing {}", path.display()))?
+    } else {
+        Table::new()
+    };
+    change(&mut table)?;
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir).context(format!("creating {}", dir.display()))?;
+    }
+    let text = toml::to_string(&table).context(format!("encoding {}", path.display()))?;
+    fs::write(path, text).context(format!("writing {}", path.display()))
 }
 
 fn trust_list_path() -> Result<PathBuf> {

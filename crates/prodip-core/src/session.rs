@@ -10,6 +10,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
+use crate::compact;
 use crate::message::{Message, Role, Usage};
 use crate::{Context, Error, Result};
 
@@ -39,6 +40,10 @@ pub enum EntryKind {
     },
     Title {
         title: String,
+    },
+    /// Everything before this entry was compacted into `summary`.
+    Compaction {
+        summary: String,
     },
 }
 
@@ -137,6 +142,14 @@ impl Session {
 
     /// # Errors
     /// Fails when the line cannot be written.
+    pub fn append_compaction(&mut self, summary: &str) -> Result<()> {
+        self.append(EntryKind::Compaction {
+            summary: summary.to_string(),
+        })
+    }
+
+    /// # Errors
+    /// Fails when the line cannot be written.
     pub fn set_title(&mut self, title: &str) -> Result<()> {
         self.append(EntryKind::Title {
             title: title.to_string(),
@@ -177,7 +190,8 @@ impl Session {
     }
 }
 
-/// The messages on the branch that ends at the last entry, oldest first.
+/// The messages on the branch that ends at the last entry, oldest first. A
+/// compaction stands for everything before it, so the walk stops there.
 #[must_use]
 pub fn messages_on_branch(entries: &[Entry]) -> Vec<Message> {
     let mut messages = Vec::new();
@@ -186,8 +200,13 @@ pub fn messages_on_branch(entries: &[Entry]) -> Vec<Message> {
         let Some(entry) = entries.iter().rev().find(|entry| entry.id == id) else {
             break;
         };
-        if let EntryKind::Message { message } = &entry.kind {
-            messages.push(message.clone());
+        match &entry.kind {
+            EntryKind::Message { message } => messages.push(message.clone()),
+            EntryKind::Compaction { summary } => {
+                messages.push(compact::summary_message(summary));
+                break;
+            }
+            _ => {}
         }
         next_id = entry.parent_id.as_deref();
     }

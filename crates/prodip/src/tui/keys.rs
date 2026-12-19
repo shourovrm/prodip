@@ -16,7 +16,10 @@ pub enum Action {
     HistoryBack,
     HistoryForward,
     Submit,
-    PasteImage,
+    /// Ctrl+Enter during a run: stop it and send this message now.
+    SubmitNow,
+    /// Ctrl+V: a picture from the clipboard, or else its text.
+    Paste,
     CycleMode,
     /// Esc: stop the run, or clear the input when idle.
     Escape,
@@ -55,8 +58,9 @@ pub fn action(key: KeyEvent) -> Action {
 
 fn control_action(code: KeyCode) -> Action {
     match code {
+        KeyCode::Enter => Action::SubmitNow,
         KeyCode::Char('j') => Action::Newline,
-        KeyCode::Char('v') => Action::PasteImage,
+        KeyCode::Char('v') => Action::Paste,
         KeyCode::Char('c') => Action::Interrupt,
         KeyCode::Char('d') => Action::Quit,
         KeyCode::Char('a') => Action::Home,

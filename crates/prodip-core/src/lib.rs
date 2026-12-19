@@ -1,8 +1,10 @@
 //! The agent behind Prodip. The `prodip` binary draws the screen; everything
 //! that talks to the model, runs tools or touches disk lives here.
 
+pub mod account;
 pub mod agent;
 pub mod chat;
+pub mod compact;
 pub mod config;
 pub mod delegate;
 pub mod error;

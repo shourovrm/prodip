@@ -41,6 +41,7 @@ from_error!(
     reqwest::Error,
     serde_json::Error,
     toml::de::Error,
+    toml::ser::Error,
     image::ImageError
 );
 

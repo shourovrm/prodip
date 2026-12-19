@@ -96,23 +96,61 @@ impl Screen {
     }
 }
 
-/// Splits text into rows of at most `width` characters. Characters are
-/// counted, not display columns; wide characters can make a row overflow,
-/// which only costs a stray line in the live block.
+/// Splits text into rows of at most `width` terminal columns.
 pub fn wrap(text: &str, width: usize) -> Vec<String> {
-    let width = width.max(1);
+    let width = width.max(2);
     let mut rows = Vec::new();
     for line in text.split('\n') {
-        let characters: Vec<char> = line.chars().collect();
-        if characters.is_empty() {
-            rows.push(String::new());
-            continue;
+        let mut row = String::new();
+        let mut used = 0;
+        for character in line.chars() {
+            let columns = char_width(character);
+            if used + columns > width {
+                rows.push(std::mem::take(&mut row));
+                used = 0;
+            }
+            row.push(character);
+            used += columns;
         }
-        for chunk in characters.chunks(width) {
-            rows.push(chunk.iter().collect());
-        }
+        rows.push(row);
     }
     rows
+}
+
+/// The terminal columns the text takes.
+pub fn display_width(text: &str) -> usize {
+    text.chars().map(char_width).sum()
+}
+
+/// Columns a character takes: two for East Asian wide characters and most
+/// emoji, none for combining marks, one otherwise. A small table rather
+/// than a crate: it covers the scripts a model answers in, Bangla included.
+fn char_width(character: char) -> usize {
+    match u32::from(character) {
+        0x0300..=0x036F
+        | 0x0981
+        | 0x09BC
+        | 0x09C1..=0x09C4
+        | 0x09CD
+        | 0x09E2..=0x09E3
+        | 0x200B..=0x200F
+        | 0xFE00..=0xFE0F => 0,
+        0x1100..=0x115F
+        | 0x2E80..=0x303E
+        | 0x3041..=0x33FF
+        | 0x3400..=0x4DBF
+        | 0x4E00..=0x9FFF
+        | 0xA000..=0xA4CF
+        | 0xAC00..=0xD7A3
+        | 0xF900..=0xFAFF
+        | 0xFE30..=0xFE4F
+        | 0xFF00..=0xFF60
+        | 0xFFE0..=0xFFE6
+        | 0x1F300..=0x1F64F
+        | 0x1F900..=0x1F9FF
+        | 0x20000..=0x3FFFD => 2,
+        _ => 1,
+    }
 }
 
 #[cfg(test)]
@@ -122,5 +160,11 @@ mod tests {
     #[test]
     fn wrap_splits_long_lines_and_keeps_empty_ones() {
         assert_eq!(wrap("abcdef\n\nxy", 4), ["abcd", "ef", "", "xy"]);
+    }
+
+    #[test]
+    fn wide_characters_take_two_columns() {
+        assert_eq!(wrap("你好世界", 5), ["你好", "世界"]);
+        assert_eq!(display_width("a你"), 3);
     }
 }

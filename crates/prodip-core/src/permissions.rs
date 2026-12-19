@@ -2,7 +2,6 @@
 //! of Claude Code: rules such as `Bash(git log *)` or `Edit(src/**)`, checked
 //! deny, then ask, then allow, and then the permission mode.
 
-use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use crate::config::{Mode, PermissionsConfig};
@@ -17,12 +16,55 @@ pub enum Decision {
     Deny(String),
 }
 
+/// The rule offered as "Yes, and don't ask again", as in Claude Code.
+/// `keep` rules go to the project's `.prodip/config.local.toml`; the
+/// others, such as all edits, last only for the session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Suggestion {
+    pub rule: String,
+    pub keep: bool,
+}
+
+/// The rule to offer for a call that asked, or `None` for a chained shell
+/// command, which no allow rule can match.
+#[must_use]
+pub fn suggestion(request: &Request) -> Option<Suggestion> {
+    let keep = |rule: String| Some(Suggestion { rule, keep: true });
+    match request.tool.as_str() {
+        "Edit" => Some(Suggestion {
+            rule: "Edit(**)".to_string(),
+            keep: false,
+        }),
+        "Bash" if allow_subjects(request).is_empty() => None,
+        "Bash" => keep(format!("Bash({} *)", command_prefix(&request.subject))),
+        "WebFetch" => keep(format!("WebFetch(domain:{})", request.subject)),
+        tool => keep(tool.to_string()),
+    }
+}
+
+/// The program and, when it reads like one, its subcommand: `git log` from
+/// `git log -5`, `ls` from `ls -la src`.
+fn command_prefix(command: &str) -> String {
+    let mut words = command.split_whitespace();
+    let program = words.next().unwrap_or_default();
+    match words.next() {
+        Some(second)
+            if second
+                .chars()
+                .all(|character| character.is_ascii_alphabetic()) =>
+        {
+            format!("{program} {second}")
+        }
+        _ => program.to_string(),
+    }
+}
+
 /// What the user allowed for the rest of this session, and whether the
 /// session has read content from outside (a web page, an MCP answer) that
 /// could carry instructions.
 #[derive(Debug, Clone, Default)]
 pub struct SessionGrants {
-    granted: BTreeSet<(String, String)>,
+    rules: Vec<String>,
     read_outside_content: bool,
 }
 
@@ -32,19 +74,17 @@ impl SessionGrants {
         Self::default()
     }
 
-    /// Allows this exact call (same tool, same subject) until the session ends.
-    pub fn grant(&mut self, request: &Request) {
-        self.granted
-            .insert((request.tool.clone(), request.subject.clone()));
+    /// Allows calls the rule matches until the session ends.
+    pub fn allow(&mut self, rule: String) {
+        self.rules.push(rule);
     }
 
     pub fn mark_outside_content(&mut self) {
         self.read_outside_content = true;
     }
 
-    fn allows(&self, request: &Request) -> bool {
-        self.granted
-            .contains(&(request.tool.clone(), request.subject.clone()))
+    fn allows(&self, request: &Request, project_dir: &Path) -> bool {
+        first_match(&self.rules, request, &allow_subjects(request), project_dir).is_some()
     }
 }
 
@@ -75,7 +115,7 @@ pub fn decide(
         project_dir,
     )
     .is_some();
-    if !allowed_by_rule && !grants.allows(request) {
+    if !allowed_by_rule && !grants.allows(request, project_dir) {
         return decide_by_mode(config.mode, request.effect);
     }
     // Jonaki's rule: once outside content is in the conversation, it may
@@ -399,8 +439,8 @@ mod tests {
         let remove = request("Bash", "rm a", Effect::Execute);
         let mut grants = SessionGrants::new();
         assert_eq!(decide(&upload, &rules, &grants, project), Decision::Ask);
-        grants.grant(&upload);
-        grants.grant(&remove);
+        grants.allow("Bash(curl *)".to_string());
+        grants.allow("Bash(rm *)".to_string());
         assert_eq!(decide(&upload, &rules, &grants, project), Decision::Allow);
         assert_eq!(
             decide(&remove, &rules, &grants, project),
@@ -409,6 +449,29 @@ mod tests {
         grants.mark_outside_content();
         assert_eq!(decide(&upload, &rules, &grants, project), Decision::Ask);
         assert_eq!(decide(&fetch, &rules, &grants, project), Decision::Ask);
+    }
+
+    #[test]
+    fn suggestions_follow_claude_code() {
+        let suggested =
+            |tool: &str, subject: &str| suggestion(&request(tool, subject, Effect::Execute));
+        let kept = |rule: &str| {
+            Some(Suggestion {
+                rule: rule.to_string(),
+                keep: true,
+            })
+        };
+        assert_eq!(suggested("Bash", "git log -5"), kept("Bash(git log *)"));
+        assert_eq!(suggested("Bash", "ls -la src"), kept("Bash(ls *)"));
+        assert_eq!(suggested("Bash", "ls; rm x"), None);
+        assert_eq!(
+            suggested("WebFetch", "docs.rs"),
+            kept("WebFetch(domain:docs.rs)")
+        );
+        assert_eq!(
+            suggested("Edit", "/p/a.rs").map(|found| found.keep),
+            Some(false)
+        );
     }
 
     #[test]

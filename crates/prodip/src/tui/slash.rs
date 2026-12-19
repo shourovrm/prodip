@@ -8,24 +8,34 @@ use prodip_core::message::Message;
 use prodip_core::permissions;
 use prodip_core::session::{self, Session};
 
+use super::settings::Panel;
 use super::view::{Ui, mode_name};
 use super::{App, Next, transcript};
 use crate::setup;
 
-const HELP: &str = "/model [id]  show or change the model
-/mode        cycle the permission mode (also Shift+Tab)
-/new         start a new session
-/resume [n]  list this folder's sessions, or open number n
-/search text find text in all sessions
-/quit        leave (also Ctrl+D)
-Keys: Enter sends · Shift+Enter new line · Esc stops a run · Ctrl+V pastes a picture";
+const HELP: &str = "/model [id]       show or change the model
+/mode             cycle the permission mode (also Shift+Tab)
+/compact [focus]  replace the conversation with a summary; focus says what to keep
+/config           settings: auto-compact, status line, sandbox network
+/new              start a new session
+/resume [n]       list this folder's sessions, or open number n
+/search text      find text in all sessions
+/quit, /q         leave (also Ctrl+D)
+Keys: Enter sends (queues during a run) · Ctrl+Enter sends now, stopping the run ·
+Shift+Enter new line · Esc stops a run · Ctrl+V pastes a picture or text";
 
 pub fn run(app: &mut App, ui: &mut Ui, line: &str) -> io::Result<Next> {
     let (name, arguments) = line[1..].split_once(' ').unwrap_or((&line[1..], ""));
     let arguments = arguments.trim();
     let lines = match name {
         "help" => help_lines(app),
-        "quit" | "exit" => return Ok(Next::Quit),
+        "quit" | "exit" | "q" => return Ok(Next::Quit),
+        "compact" => return Ok(Next::Compact(arguments.to_string())),
+        "config" => {
+            ui.settings = Some(Panel::default());
+            ui.redraw()?;
+            return Ok(Next::Wait);
+        }
         "model" => change_model(app, ui, arguments),
         "mode" => {
             ui.mode = permissions::next_mode(ui.mode);
@@ -54,7 +64,9 @@ fn change_model(app: &mut App, ui: &mut Ui, model: &str) -> Vec<String> {
         return vec![format!("model: {}", app.agent.model)];
     }
     app.agent.model = model.to_string();
+    app.agent.context_window = None;
     ui.model = model.to_string();
+    ui.context_window = None;
     vec![format!("model: {model}")]
 }
 

@@ -55,7 +55,6 @@ pub async fn start(
         events: events.clone(),
     }));
     let (session, messages) = open_session(project_dir, &config.model, &choice)?;
-    let system_prompt = system_prompt(project_dir, trusted, &plugins, &config)?;
     let agent = Agent {
         client,
         model: config.model.clone(),
@@ -65,12 +64,14 @@ pub async fn start(
             session_dir: session.files_dir(),
             sandbox: config.sandbox.clone(),
         },
-        system_prompt,
+        system_prompt: system_prompt(project_dir, trusted, &plugins, &config)?,
         tools,
         hooks,
         grants: SessionGrants::new(),
         messages,
         session: Some(session),
+        context_window: None,
+        last_prompt_tokens: 0,
         config,
     };
     let commands = commands::discover(&commands::command_dirs(project_dir, trusted, &plugins)?)?;

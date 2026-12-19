@@ -110,6 +110,8 @@ impl Delegate {
             ),
             messages: Vec::new(),
             session: None,
+            context_window: None,
+            last_prompt_tokens: 0,
         }
     }
 }

@@ -58,6 +58,7 @@ fn print_event(event: Event) {
             let _ = reply.send(Approval::Deny);
         }
         Event::Notice(text) => eprintln!("{text}"),
+        Event::Compacted(_) => eprintln!("Compacted the conversation into a summary."),
         Event::Reasoning(_) | Event::Usage(_) | Event::ToolFinished { .. } => {}
     }
 }

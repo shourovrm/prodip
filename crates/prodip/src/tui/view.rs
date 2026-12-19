@@ -2,29 +2,31 @@
 //! block below them (streaming text, a permission question, the status line
 //! and the input box).
 
-use std::fmt::Write as _;
 use std::io;
 use std::time::Instant;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
+use prodip_core::account::Account;
 use prodip_core::agent::{Approval, Event};
-use prodip_core::config::Mode;
-use prodip_core::message::{Part, ToolCall};
+use prodip_core::config::{Config, Mode, StatusItem};
+use prodip_core::message::Part;
+use prodip_core::permissions::{self, Suggestion};
 use prodip_core::tool::{Request, ToolOutput};
 use tokio::sync::oneshot;
 
 use super::editor::Editor;
 use super::picture::{self, Protocol};
-use super::screen::{Block, Screen, wrap};
+use super::screen::{Block, Screen, display_width, wrap};
+use super::settings::Panel;
 use super::transcript;
 
 const INPUT_PROMPT: &str = "› ";
 const SPINNER: [char; 4] = ['◐', '◓', '◑', '◒'];
 
 pub struct PendingPermission {
-    pub call: ToolCall,
     pub request: Request,
+    pub suggestion: Option<Suggestion>,
     pub reply: oneshot::Sender<Approval>,
 }
 
@@ -41,17 +43,25 @@ pub struct Ui {
     pub working_since: Option<Instant>,
     pub permission: Option<PendingPermission>,
     pub picture: Option<Protocol>,
+    /// Messages typed during a run, sent together when it ends.
+    pub queued: Vec<(String, Vec<Part>)>,
+    /// A copy of the agent's config, for the status line and `/config`.
+    pub config: Config,
+    pub account: Option<Account>,
+    pub context_window: Option<u64>,
+    /// The `/config` panel, shown in place of the input box while open.
+    pub settings: Option<Panel>,
     /// The streamed line that has not ended yet.
     partial: String,
 }
 
 impl Ui {
-    pub fn new(width: u16, mode: Mode, model: String, prompt_tokens: u64) -> Self {
+    pub fn new(width: u16, config: &Config, model: String, prompt_tokens: u64) -> Self {
         Self {
             screen: Screen::new(),
             editor: Editor::default(),
             width,
-            mode,
+            mode: config.permissions.mode,
             model,
             prompt_tokens,
             tokens_estimated: true,
@@ -59,6 +69,11 @@ impl Ui {
             working_since: None,
             permission: None,
             picture: picture::detect(),
+            queued: Vec::new(),
+            config: config.clone(),
+            account: None,
+            context_window: config.compact.context_window,
+            settings: None,
             partial: String::new(),
         }
     }
@@ -86,14 +101,10 @@ impl Ui {
                 self.print(&transcript::tool_result(&output))?;
                 self.show_picture(&output)
             }
-            Event::PermissionNeeded {
-                call,
-                request,
-                reply,
-            } => {
+            Event::PermissionNeeded { request, reply, .. } => {
                 self.flush_partial()?;
                 self.permission = Some(PendingPermission {
-                    call,
+                    suggestion: permissions::suggestion(&request),
                     request,
                     reply,
                 });
@@ -104,6 +115,13 @@ impl Ui {
                 self.tokens_estimated = false;
                 self.total_cost += usage.cost;
                 self.redraw()
+            }
+            Event::Compacted(usage) => {
+                self.total_cost += usage.cost;
+                self.prompt_tokens = 0;
+                self.print(&[transcript::notice(
+                    "Compacted the conversation into a summary.",
+                )])
             }
             Event::Notice(text) => self.print(&[transcript::notice(&text)]),
         }
@@ -164,7 +182,14 @@ impl Ui {
         if let Some(pending) = &self.permission {
             lines.extend(permission_lines(pending, width));
         }
+        for (text, _) in &self.queued {
+            let first_line = text.lines().next().unwrap_or_default();
+            lines.push(transcript::dim(&format!("↳ queued: {first_line}")));
+        }
         lines.push(self.status_line());
+        if let Some(panel) = &self.settings {
+            lines.extend(panel.lines(&self.config));
+        }
         let (input_rows, (cursor_row, cursor_column)) = self.input_rows(width);
         let input_start = u16::try_from(lines.len()).unwrap_or(u16::MAX);
         lines.extend(input_rows);
@@ -175,23 +200,51 @@ impl Ui {
     }
 
     fn status_line(&self) -> String {
-        let mut status = String::new();
+        let mut parts = Vec::new();
         if let Some(since) = self.working_since {
             let seconds = since.elapsed().as_secs();
             let frame = SPINNER
                 [usize::try_from(since.elapsed().as_millis() / 150).unwrap_or(0) % SPINNER.len()];
-            let _ = write!(status, "{frame} working {seconds}s · Esc to stop · ");
+            parts.push(format!(
+                "{frame} working {seconds}s · Esc to stop · Ctrl+Enter sends now"
+            ));
         }
+        for item in &self.config.statusline.show {
+            parts.extend(self.status_item(*item));
+        }
+        transcript::dim(&parts.join(" · "))
+    }
+
+    fn status_item(&self, item: StatusItem) -> Option<String> {
+        match item {
+            StatusItem::Model => Some(self.model.clone()),
+            StatusItem::Mode => Some(mode_name(self.mode).to_string()),
+            StatusItem::Context => Some(self.context_text()),
+            StatusItem::Cost => Some(format!("${:.4} session", self.total_cost)),
+            StatusItem::Balance => self
+                .account
+                .map(|account| format!("${:.2} left", account.balance)),
+            StatusItem::Today => self
+                .account
+                .map(|account| format!("${:.2} today", account.today)),
+            StatusItem::Month => self
+                .account
+                .map(|account| format!("${:.2} this month", account.month)),
+            StatusItem::KeyLimit => self
+                .account
+                .and_then(|account| account.key_limit_left)
+                .map(|left| format!("${left:.2} key limit left")),
+        }
+    }
+
+    /// The share of the context window, or the token count while the window
+    /// is unknown. `~` marks an estimate made before the first answer.
+    fn context_text(&self) -> String {
         let estimate = if self.tokens_estimated { "~" } else { "" };
-        let _ = write!(
-            status,
-            "{} · {} · {estimate}{} tokens · ${:.4}",
-            self.model,
-            mode_name(self.mode),
-            self.prompt_tokens,
-            self.total_cost
-        );
-        transcript::dim(&status)
+        match self.context_window.filter(|window| *window > 0) {
+            Some(window) => format!("ctx {estimate}{}%", self.prompt_tokens * 100 / window),
+            None => format!("{estimate}{} tokens", self.prompt_tokens),
+        }
     }
 
     fn input_rows(&self, width: usize) -> (Vec<String>, (u16, u16)) {
@@ -205,16 +258,14 @@ fn input_rows(
     (cursor_line, cursor_column): (usize, usize),
     width: usize,
 ) -> (Vec<String>, (u16, u16)) {
-    let lead_width = INPUT_PROMPT.chars().count();
-    let inner = width.saturating_sub(lead_width).max(1);
+    let lead_width = display_width(INPUT_PROMPT);
+    let inner = width.saturating_sub(lead_width).max(2);
     let mut rows = Vec::new();
     let mut cursor = (0, 0);
     for (line_index, line) in text.split('\n').enumerate() {
         if line_index == cursor_line {
-            cursor = (
-                rows.len() + cursor_column / inner,
-                lead_width + cursor_column % inner,
-            );
+            let before: String = line.chars().take(cursor_column).collect();
+            cursor = cursor_in(&wrap(&before, inner), rows.len(), inner, lead_width);
         }
         for chunk in wrap(line, inner) {
             let lead = if rows.is_empty() { INPUT_PROMPT } else { "  " };
@@ -223,6 +274,22 @@ fn input_rows(
     }
     let to_u16 = |value: usize| u16::try_from(value).unwrap_or(u16::MAX);
     (rows, (to_u16(cursor.0), to_u16(cursor.1)))
+}
+
+/// Where the cursor goes after the text before it, wrapped into rows that
+/// start at `first_row`. A full last row puts it at the start of the next.
+fn cursor_in(
+    rows_before: &[String],
+    first_row: usize,
+    inner: usize,
+    lead_width: usize,
+) -> (usize, usize) {
+    let last_row = rows_before.len().saturating_sub(1);
+    let used = rows_before.last().map_or(0, |row| display_width(row));
+    if used >= inner {
+        return (first_row + last_row + 1, lead_width);
+    }
+    (first_row + last_row, lead_width + used)
 }
 
 pub fn mode_name(mode: Mode) -> &'static str {
@@ -243,10 +310,19 @@ fn permission_lines(pending: &PendingPermission, width: usize) -> Vec<String> {
         .into_iter()
         .map(|line| transcript::notice(&line))
         .collect();
-    lines.push(format!(
-        "  [y] yes   [a] yes for this session   [n] no   ({})",
-        pending.call.name
-    ));
+    lines.push("  [1/y] Yes".to_string());
+    if let Some(suggestion) = &pending.suggestion {
+        let offer = if suggestion.keep {
+            format!(
+                "Yes, and don't ask again for {} in this project",
+                suggestion.rule
+            )
+        } else {
+            "Yes, and allow all edits in this project for the session".to_string()
+        };
+        lines.push(format!("  [2/a] {offer}"));
+    }
+    lines.push("  [3/n] No, and tell Prodip what to do instead".to_string());
     lines
 }
 

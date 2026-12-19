@@ -10,17 +10,16 @@ use std::time::SystemTime;
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
 
-use crate::Result;
 use crate::chat::{ChatRequest, Delta};
-use crate::config::{Config, Mode, ModelOptions};
+use crate::config::{self, Config, Mode, ModelOptions};
 use crate::message::{Message, Part, Role, ToolCall, Usage};
 use crate::openrouter::Client;
-use crate::permissions::{self, Decision, SessionGrants};
+use crate::permissions::{self, Decision, SessionGrants, Suggestion};
 use crate::plugins::hooks::{HookEvent, HookOutcome, Hooks};
-use crate::prompt;
 use crate::session::Session;
 use crate::tool::{Effect, Request, Tool, ToolContext, ToolOutput};
 use crate::tools::resolve_path;
+use crate::{Error, Result, compact, prompt};
 
 /// What the screen hears about a run, in order.
 #[derive(Debug)]
@@ -42,12 +41,15 @@ pub enum Event {
     /// Something the user should know that is not part of the answer, such as
     /// a hook's warning.
     Notice(String),
+    /// The conversation was compacted; the usage is the summary's.
+    Compacted(Usage),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Approval {
     Once,
-    ForSession,
+    /// Yes, and don't ask again for calls the rule matches.
+    Always(Suggestion),
     Deny,
 }
 
@@ -66,6 +68,11 @@ pub struct Agent {
     pub messages: Vec<Message>,
     /// None for a subagent, whose steps are not saved on their own.
     pub session: Option<Session>,
+    /// The model's context window in tokens, read when first needed; 0 when
+    /// it could not be read, which turns automatic compaction off.
+    pub context_window: Option<u64>,
+    /// The prompt size of the last model call; 0 after a compaction.
+    pub last_prompt_tokens: u64,
 }
 
 /// How a run ended.
@@ -92,8 +99,12 @@ impl Agent {
         {
             return Ok(Outcome::Blocked(reason));
         }
+        self.compact_if_due(events).await?;
         self.record(with_date(user_message))?;
-        for _ in 0..self.config.limits.max_steps {
+        for step in 0..self.config.limits.max_steps {
+            if step > 0 {
+                self.compact_if_due(events).await?;
+            }
             let answer = self.ask_model(events).await?;
             let calls = answer.tool_calls.clone();
             self.record(answer)?;
@@ -117,6 +128,70 @@ impl Agent {
             )))
             .ok();
         Ok(Outcome::StepLimit)
+    }
+
+    /// Replaces the conversation with a summary written by the background
+    /// model, or the main model when none is set.
+    ///
+    /// # Errors
+    /// Fails when there is nothing to compact, the model cannot be reached,
+    /// or the session cannot be written.
+    pub async fn compact(&mut self, focus: Option<&str>, events: &Events) -> Result<()> {
+        self.close_interrupted_calls()?;
+        if self.messages.is_empty() {
+            return Err(Error::new("nothing to compact yet"));
+        }
+        let model = self
+            .config
+            .background_model
+            .clone()
+            .unwrap_or_else(|| self.model.clone());
+        let request = compact::summary_request(&self.messages, focus);
+        let summary =
+            compact::summarize(&self.client, &model, &self.config.openrouter, &request).await?;
+        events.send(Event::Compacted(summary.usage)).ok();
+        if let Some(session) = &mut self.session {
+            session.append_compaction(&summary.text)?;
+            session.append_usage(&summary.usage)?;
+        }
+        self.messages = vec![compact::summary_message(&summary.text)];
+        self.last_prompt_tokens = 0;
+        Ok(())
+    }
+
+    async fn compact_if_due(&mut self, events: &Events) -> Result<()> {
+        let settings = &self.config.compact;
+        if !settings.auto || self.last_prompt_tokens == 0 {
+            return Ok(());
+        }
+        let at_percent = settings.at_percent;
+        let window = self.context_window(events).await;
+        if !compact::is_due(self.last_prompt_tokens, window, at_percent) {
+            return Ok(());
+        }
+        events
+            .send(Event::Notice(format!(
+                "Compacting: the prompt filled {at_percent}% of the context window."
+            )))
+            .ok();
+        self.compact(None, events).await
+    }
+
+    /// The configured window, else the one `OpenRouter` gives, read once.
+    pub async fn context_window(&mut self, events: &Events) -> u64 {
+        if let Some(window) = self.context_window.or(self.config.compact.context_window) {
+            return window;
+        }
+        let window = match compact::context_window(&self.client, &self.model).await {
+            Ok(window) => window,
+            Err(error) => {
+                let notice = format!("Automatic compaction is off for this session: {error}");
+                events.send(Event::Notice(notice)).ok();
+                0
+            }
+        };
+        self.context_window = Some(window);
+        window
     }
 
     /// The system prompt and tool schemas, roughly counted.
@@ -157,6 +232,7 @@ impl Agent {
             })
             .await?;
         events.send(Event::Usage(answer.usage)).ok();
+        self.last_prompt_tokens = answer.usage.prompt_tokens;
         if let Some(session) = &mut self.session {
             session.append_usage(&answer.usage)?;
         }
@@ -284,12 +360,24 @@ impl Agent {
             .ok();
         match answer.await.unwrap_or(Approval::Deny) {
             Approval::Once => Gate::Run,
-            Approval::ForSession => {
-                self.grants.grant(request);
+            Approval::Always(suggestion) => {
+                self.allow_from_now_on(suggestion, events);
                 Gate::Run
             }
             Approval::Deny => Gate::DeniedByUser,
         }
+    }
+
+    fn allow_from_now_on(&mut self, suggestion: Suggestion, events: &Events) {
+        if suggestion.keep
+            && let Err(error) =
+                config::add_local_allow_rule(&self.context.project_dir, &suggestion.rule)
+        {
+            events
+                .send(Event::Notice(format!("The rule was not saved: {error}")))
+                .ok();
+        }
+        self.grants.allow(suggestion.rule);
     }
 
     async fn run_hook(&self, event: HookEvent, payload: &Value, events: &Events) -> HookOutcome {
@@ -414,6 +502,8 @@ mod tests {
             system_prompt: "test".into(),
             messages: Vec::new(),
             session: None,
+            context_window: None,
+            last_prompt_tokens: 0,
         }
     }
 
