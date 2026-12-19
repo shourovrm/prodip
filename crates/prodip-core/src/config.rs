@@ -26,6 +26,10 @@ pub struct Config {
     /// Options for one model, keyed by its id.
     pub models: BTreeMap<String, ModelOptions>,
     pub media: MediaConfig,
+    /// Skills from `~/.claude/skills` to load, by folder name. The others
+    /// stay out of the prompt; Prodip's own, plugin and project skills always load.
+    pub claude_skills: Vec<String>,
+    pub search: SearchConfig,
     pub permissions: PermissionsConfig,
     pub sandbox: SandboxConfig,
     pub limits: Limits,
@@ -44,6 +48,8 @@ impl Default for Config {
             openrouter: OpenRouterConfig::default(),
             models: BTreeMap::new(),
             media: MediaConfig::default(),
+            claude_skills: Vec::new(),
+            search: SearchConfig::default(),
             permissions: PermissionsConfig::default(),
             sandbox: SandboxConfig::default(),
             limits: Limits::default(),
@@ -108,6 +114,36 @@ pub struct MediaConfig {
     pub image_model: Option<String>,
     pub vector_model: Option<String>,
     pub video_model: Option<String>,
+}
+
+/// Web search services, tried in this order. A service whose key is not set
+/// in its environment variable, such as `TAVILY_API_KEY`, is skipped.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SearchConfig {
+    pub services: Vec<SearchService>,
+}
+
+impl Default for SearchConfig {
+    fn default() -> Self {
+        Self {
+            services: vec![
+                SearchService::Tavily,
+                SearchService::Serper,
+                SearchService::Ollama,
+                SearchService::Exa,
+            ],
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SearchService {
+    Tavily,
+    Serper,
+    Ollama,
+    Exa,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]

@@ -28,6 +28,21 @@ pub fn skill_dirs(project_dir: &Path, trusted: bool, plugins: &[Plugin]) -> Resu
     content_dirs("skills", project_dir, trusted, plugins)
 }
 
+/// The skills, without those in `claude_dir` (`~/.claude/skills`) whose name
+/// is not in `chosen`. Claude Code users often have many skills there, and
+/// each one's description costs prompt tokens in every request.
+#[must_use]
+pub fn keep_chosen_claude_skills(
+    skills: Vec<Skill>,
+    claude_dir: &Path,
+    chosen: &[String],
+) -> Vec<Skill> {
+    skills
+        .into_iter()
+        .filter(|skill| !skill.path.starts_with(claude_dir) || chosen.contains(&skill.name))
+        .collect()
+}
+
 /// Every `<dir>/<skill>/SKILL.md`. A name seen twice keeps the first, so an
 /// earlier folder wins. A folder without `SKILL.md` is not a skill.
 ///
@@ -135,5 +150,32 @@ mod tests {
             ]
         );
         assert!(trusted[1].ends_with(".claude/skills"));
+    }
+
+    #[test]
+    fn only_chosen_claude_skills_are_kept() {
+        let skill = |path: &str| Skill {
+            name: Path::new(path)
+                .parent()
+                .unwrap()
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .into(),
+            description: String::new(),
+            path: PathBuf::from(path),
+        };
+        let skills = vec![
+            skill("/h/.claude/skills/simplify/SKILL.md"),
+            skill("/h/.claude/skills/reddit/SKILL.md"),
+            skill("/h/.config/prodip/skills/new-project/SKILL.md"),
+        ];
+        let kept = keep_chosen_claude_skills(
+            skills,
+            Path::new("/h/.claude/skills"),
+            &["simplify".to_string()],
+        );
+        let names: Vec<&str> = kept.iter().map(|skill| skill.name.as_str()).collect();
+        assert_eq!(names, ["simplify", "new-project"]);
     }
 }

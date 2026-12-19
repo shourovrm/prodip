@@ -14,6 +14,7 @@ use prodip_core::plugins::hooks::Hooks;
 use prodip_core::plugins::{self, Plugin, mcp, skills};
 use prodip_core::session::{self, Session};
 use prodip_core::tool::{Tool, ToolContext};
+use prodip_core::tools::web_search::WebSearch;
 use prodip_core::{Result, media, paths, prompt, tools};
 
 pub struct Setup {
@@ -54,8 +55,7 @@ pub async fn start(
         events: events.clone(),
     }));
     let (session, messages) = open_session(project_dir, &config.model, &choice)?;
-    let skills = skills::discover(&skills::skill_dirs(project_dir, trusted, &plugins)?)?;
-    let instructions = prompt::project_instructions(project_dir);
+    let system_prompt = system_prompt(project_dir, trusted, &plugins, &config)?;
     let agent = Agent {
         client,
         model: config.model.clone(),
@@ -65,7 +65,7 @@ pub async fn start(
             session_dir: session.files_dir(),
             sandbox: config.sandbox.clone(),
         },
-        system_prompt: prompt::system_prompt(project_dir, instructions.as_deref(), &skills),
+        system_prompt,
         tools,
         hooks,
         grants: SessionGrants::new(),
@@ -81,7 +81,29 @@ pub async fn start(
     })
 }
 
-/// Built-in tools, media tools whose model is set, and MCP tools.
+/// The system prompt with the project's instructions and the skills: all of
+/// them except the unchosen ones in `~/.claude/skills`.
+fn system_prompt(
+    project_dir: &Path,
+    trusted: bool,
+    plugins: &[Plugin],
+    config: &Config,
+) -> Result<String> {
+    let found = skills::discover(&skills::skill_dirs(project_dir, trusted, plugins)?)?;
+    let claude_dir = std::env::home_dir()
+        .unwrap_or_default()
+        .join(".claude/skills");
+    let chosen = skills::keep_chosen_claude_skills(found, &claude_dir, &config.claude_skills);
+    let instructions = prompt::project_instructions(project_dir);
+    Ok(prompt::system_prompt(
+        project_dir,
+        instructions.as_deref(),
+        &chosen,
+    ))
+}
+
+/// Built-in tools, media tools whose model is set, a web search tool when a
+/// search key is set, and MCP tools.
 async fn collect_tools(
     config: &Config,
     client: &Client,
@@ -92,6 +114,9 @@ async fn collect_tools(
         config.limits.bash_timeout_secs,
     );
     tools.extend(media::tools(&config.media, client));
+    if let Some(search) = WebSearch::from_config(&config.search, config.limits.tool_output_chars) {
+        tools.push(Arc::new(search));
+    }
     let mut servers = config.mcp.clone();
     servers.extend(mcp::plugin_servers(plugins)?);
     let (mcp_tools, failures) = mcp::connect(&servers).await;

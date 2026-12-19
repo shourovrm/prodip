@@ -4,6 +4,7 @@
 mod bash;
 mod edit;
 mod read;
+pub mod web_search;
 mod write;
 
 use std::path::{Path, PathBuf};

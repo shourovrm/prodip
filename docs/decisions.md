@@ -244,3 +244,21 @@ Codex CLI is written in Rust. When a problem comes from the choice of Rust
 streaming, packaging), Codex's solution is one place to look. It is not the
 design reference: Prodip's design follows its own decisions. Codex is
 Apache-2.0, so code adapted from it keeps its notice.
+
+## D-020 · 2026-12-19 · Chosen Claude skills and web search
+
+Skills in `~/.claude/skills` load only when named in `claude_skills` in the
+config; the user's list is simplify, writing, impeccable and youtube-watch.
+Prodip's own skills (`~/.config/prodip/skills`), plugin skills and project
+skills always load, and a Prodip skill wins over a Claude skill of the same
+name: Prodip has its own shorter new-project. Why: loading all 26 Claude
+skills made the system prompt about 2,900 tokens; each skill's description
+is sent with every request.
+
+`web_search` follows Jonaki's D-011: Tavily, Serper, Ollama and Exa, tried in
+the order `[search] services` gives. A service whose key variable
+(`TAVILY_API_KEY`, `SERPER_API_KEY`, `OLLAMA_API_KEY`, `EXA_API_KEY`) is
+unset is skipped, and the tool is absent when none is set. A service out of
+credit or rate-limited hands over to the next; any other failure ends the
+search. The tool description asks for general topic words only, as Jonaki's
+amendment does. It replaces the build-with-exa skill.

@@ -92,6 +92,15 @@ pub fn date_line(now: SystemTime) -> String {
     )
 }
 
+/// `2026-12-19`, the UTC date of `time`.
+pub(crate) fn iso_date(time: SystemTime) -> String {
+    let seconds = time
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs());
+    let (year, month, day) = civil_date(i64::try_from(seconds / 86_400).unwrap_or(0));
+    format!("{year:04}-{month:02}-{day:02}")
+}
+
 /// Days since 1970-01-01 to (year, month, day), Howard Hinnant's
 /// `civil_from_days` algorithm (<https://howardhinnant.github.io/date_algorithms.html>).
 fn civil_date(days: i64) -> (i64, i64, i64) {
