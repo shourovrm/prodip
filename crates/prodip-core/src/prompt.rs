@@ -24,6 +24,13 @@ const SECTION_NAMES: [&str; 4] = [
     "Memory",
 ];
 
+/// Put before each user message with the date. Small models drift into
+/// another language after tool calls despite the system prompt; a note at
+/// the end of the conversation holds them. It defers to a language the user
+/// asked for, so "always answer in Bangla" keeps working.
+pub const LANGUAGE_NOTE: &str =
+    "(Answer in the language the user asked for, else in the language of this message.)";
+
 /// `/init` sends this as the user's message.
 pub const INIT_PROMPT: &str = "Study this repository: its build files, README, folder layout, \
 tests and a few typical source files. Then write a concise AGENTS.md in the project folder for \

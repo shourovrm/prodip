@@ -6,8 +6,8 @@ use std::time::{Duration, Instant};
 use crossterm::event::Event as TerminalEvent;
 use prodip_core::agent::{Event, Outcome};
 use prodip_core::message::{Message, Part, Role};
-use prodip_core::permissions;
 use prodip_core::tool::ToolOutput;
+use prodip_core::{permissions, prompt};
 use tokio::sync::mpsc::UnboundedReceiver;
 
 use super::App;
@@ -169,10 +169,12 @@ fn show_picture(ui: &mut Ui, output: &ToolOutput) -> io::Result<()> {
     Ok(())
 }
 
-/// The agent puts `[2026-12-19 15:30 UTC] ` before each user message for
-/// the model; the window leaves it out.
+/// The agent puts the date and a language note before each user message
+/// for the model (sessions before the note have the date alone); the window
+/// leaves them out.
 fn is_date_stamp(text: &str) -> bool {
-    text.starts_with('[') && text.ends_with(" UTC] ")
+    let note_ending = format!("{} ", prompt::LANGUAGE_NOTE);
+    text.starts_with('[') && (text.ends_with(" UTC] ") || text.ends_with(&note_ending))
 }
 
 /// Fills the window with a resumed conversation.

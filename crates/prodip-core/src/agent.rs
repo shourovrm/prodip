@@ -549,7 +549,11 @@ fn with_date(mut message: Message) -> Message {
     message.parts.insert(
         0,
         Part::Text {
-            text: format!("{} ", prompt::date_line(SystemTime::now())),
+            text: format!(
+                "{} {} ",
+                prompt::date_line(SystemTime::now()),
+                prompt::LANGUAGE_NOTE
+            ),
         },
     );
     message
