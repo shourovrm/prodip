@@ -2,6 +2,7 @@
 //! with one style. Everything the interface draws is made of these.
 
 use crossterm::style::{Attribute, Attributes, Color};
+use prodip_core::highlight::{Highlighter, Token, TokenKind};
 pub use prodip_core::width::{char_width, display_width};
 
 pub const ACCENT: Color = rgb(0xff, 0xb7, 0x03);
@@ -14,6 +15,47 @@ pub const BORDER: Color = rgb(0x9a, 0x7a, 0xd8);
 pub const USER_BACKGROUND: Color = rgb(0x2e, 0x2a, 0x3a);
 pub const CODE_BACKGROUND: Color = rgb(0x24, 0x26, 0x30);
 pub const SELECTED_BACKGROUND: Color = rgb(0x3a, 0x34, 0x4a);
+
+/// The colour of a piece of code, in the spirit of the One Dark theme.
+pub fn token_style(kind: TokenKind) -> Style {
+    match kind {
+        TokenKind::Plain => Style::default(),
+        TokenKind::Keyword => Style::color(rgb(0xc6, 0x78, 0xdd)),
+        TokenKind::Type => Style::color(rgb(0xe5, 0xc0, 0x7b)),
+        TokenKind::Function => Style::color(rgb(0x61, 0xaf, 0xef)),
+        TokenKind::String => Style::color(rgb(0x98, 0xc3, 0x79)),
+        TokenKind::Number | TokenKind::Attribute => Style::color(rgb(0xd1, 0x9a, 0x66)),
+        TokenKind::Comment => Style::color(rgb(0x7f, 0x84, 0x8e)).italic(),
+        TokenKind::Tag => Style::color(rgb(0xe0, 0x6c, 0x75)),
+    }
+}
+
+/// Code as styled spans on `background`, or plain when there are no rules
+/// for its language.
+pub fn code_spans(
+    text: &str,
+    highlighter: Option<&mut Highlighter>,
+    background: Option<Color>,
+) -> Vec<Span> {
+    let tokens = match highlighter {
+        Some(highlighter) => highlighter.line(text),
+        None => vec![Token {
+            kind: TokenKind::Plain,
+            text: text.to_string(),
+        }],
+    };
+    tokens
+        .into_iter()
+        .map(|token| {
+            let mut style = token_style(token.kind);
+            style.background = background;
+            Span {
+                text: token.text,
+                style,
+            }
+        })
+        .collect()
+}
 
 const fn rgb(r: u8, g: u8, b: u8) -> Color {
     Color::Rgb { r, g, b }

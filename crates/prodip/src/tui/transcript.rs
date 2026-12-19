@@ -4,6 +4,7 @@
 //! the window is redrawn many times a second while an answer streams.
 
 use crossterm::style::Attribute;
+use prodip_core::highlight::Highlighter;
 use prodip_core::markdown::{self, LineKind, SpanKind, SpanStyle, StyledLine};
 use prodip_core::message::ToolCall;
 use prodip_core::tool::ToolOutput;
@@ -12,7 +13,7 @@ use serde_json::Value;
 use super::diff;
 use super::text::{
     ACCENT, BORDER, CLAY, CODE_BACKGROUND, DIM, ERROR, Line, PicturePlace, Style, USER_BACKGROUND,
-    truncate, wrap_line,
+    code_spans, truncate, wrap_line,
 };
 
 /// Lines of a tool result shown under its call; the model sees all of it.
@@ -195,17 +196,36 @@ fn user_lines(text: &str, width: usize) -> Vec<Line> {
 
 fn answer_lines(text: &str, width: usize) -> Vec<Line> {
     let mut lines = Vec::new();
+    // The open code block's highlighter, which carries comments and strings
+    // over its lines; None outside a block or for a language without rules.
+    let mut code_block: Option<Option<Highlighter>> = None;
     for (index, styled) in markdown::render(text, width.saturating_sub(2))
         .iter()
         .enumerate()
     {
-        let mut line = from_markdown(styled);
+        let mut line = if let LineKind::Code { language } = &styled.kind {
+            let highlighter =
+                code_block.get_or_insert_with(|| language.as_deref().and_then(Highlighter::new));
+            code_line(styled, highlighter.as_mut())
+        } else {
+            code_block = None;
+            from_markdown(styled)
+        };
         let lead = if index == 0 { "● " } else { "  " };
         line.spans
             .insert(0, Line::styled(lead, Style::color(CLAY)).spans.remove(0));
         lines.push(line);
     }
     lines
+}
+
+/// A line of a code block, coloured by its language, on the code background.
+fn code_line(styled: &StyledLine, highlighter: Option<&mut Highlighter>) -> Line {
+    Line {
+        spans: code_spans(&styled.text(), highlighter, Some(CODE_BACKGROUND)),
+        fill: Some(CODE_BACKGROUND),
+        picture: None,
+    }
 }
 
 fn thinking_lines(text: &str, width: usize, show: bool) -> Vec<Line> {

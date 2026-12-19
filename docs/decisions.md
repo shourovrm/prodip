@@ -336,3 +336,22 @@ amendment does. It replaces the build-with-exa skill.
   reply the key reader had taken.
 - Remote MCP servers run through a stdio bridge (`mcp-remote`); see
   architecture.md. No HTTP transport of our own.
+
+## D-023 · 2026-12-20 · Syntax highlighting with rules of our own
+
+- Code blocks in answers and the lines of a diff are coloured by language
+  with `highlight.rs` in the core: a table describes 31 languages (keywords,
+  built-in types, comment marks, quotes, multi-line strings) and one scanner
+  reads code a line at a time, carrying an open block comment or string to the
+  next line. Markup (HTML, XML) and Markdown have their own small scanners.
+  Diffs colour the old and the new file apart.
+- `syntect` was measured and not taken: +2.2 MB on an 8.3 MB binary, 10 new
+  crates, +25 s on a clean release build, and no TOML, TypeScript, Kotlin,
+  Swift or Dockerfile in its built-in set. The rules here add no crate.
+- Known gaps, accepted: code inside strings (f-strings, template literals)
+  stays string-coloured; a language inside another (a script in HTML) is not
+  coloured; a diff that starts inside a comment cannot know it.
+- A language note goes before each user message with the date: "Answer in
+  the language the user asked for, else in the language of this message."
+  Qwen drifted into Chinese after tool calls in 2 of 2 runs without it and
+  0 of 2 with it; "always answer in Bangla" still held.

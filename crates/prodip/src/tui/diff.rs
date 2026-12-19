@@ -3,8 +3,9 @@
 //! lines on a green one. The diff text comes from the core's `edit` and
 //! `write`: `@@ path:line`, then lines starting with " ", "-" or "+".
 
-use super::text::{DIM, Line, Style, display_width, wrap_line};
+use super::text::{DIM, Line, Span, Style, code_spans, display_width, wrap_line};
 use crossterm::style::Color;
+use prodip_core::highlight::Highlighter;
 
 /// Diff lines shown under the call; the rest is counted.
 const PREVIEW_LINES: usize = 40;
@@ -51,8 +52,26 @@ pub fn lines(diff: &str, width: usize) -> Vec<Line> {
         .map(|line| line.number.to_string().len())
         .max()
         .unwrap_or(1);
+    // The old and the new file are coloured apart, so an open comment in
+    // removed lines does not run on into the added ones.
+    let path = diff
+        .lines()
+        .next()
+        .and_then(|header| header.strip_prefix("@@ "))
+        .and_then(|header| header.rsplit_once(':'))
+        .map(|(path, _)| path);
+    let mut old_file = path.and_then(Highlighter::for_path);
+    let mut new_file = old_file.clone();
     for line in numbered.iter().take(PREVIEW_LINES) {
-        lines.extend(row(line, number_width, width));
+        let code = match line.sign {
+            '-' => code_spans(line.text, old_file.as_mut(), None),
+            '+' => code_spans(line.text, new_file.as_mut(), None),
+            _ => {
+                code_spans(line.text, old_file.as_mut(), None);
+                code_spans(line.text, new_file.as_mut(), None)
+            }
+        };
+        lines.extend(row(line, code, number_width, width));
     }
     let more = numbered.len().saturating_sub(PREVIEW_LINES) + left_out(diff);
     if more > 0 {
@@ -123,7 +142,7 @@ fn left_out(diff: &str) -> usize {
 }
 
 /// `  189 - text`, wrapped under the text, on its band to the right edge.
-fn row(line: &DiffLine<'_>, number_width: usize, width: usize) -> Vec<Line> {
+fn row(line: &DiffLine<'_>, code: Vec<Span>, number_width: usize, width: usize) -> Vec<Line> {
     let (background, sign_color) = match line.sign {
         '-' => (Some(REMOVED_BACKGROUND), REMOVED_SIGN),
         '+' => (Some(ADDED_BACKGROUND), ADDED_SIGN),
@@ -133,7 +152,6 @@ fn row(line: &DiffLine<'_>, number_width: usize, width: usize) -> Vec<Line> {
         Some(color) => style.on(color),
         None => style,
     };
-    let sign = if line.sign == ' ' { ' ' } else { line.sign };
     let mut row = Line {
         fill: background,
         ..Line::default()
@@ -143,8 +161,12 @@ fn row(line: &DiffLine<'_>, number_width: usize, width: usize) -> Vec<Line> {
         &format!("{:>number_width$} ", line.number),
         on(Style::color(DIM)),
     );
-    row.push(&format!("{sign} "), on(Style::color(sign_color)));
-    row.push(&line.text.replace('\t', "    "), on(Style::default()));
+    row.push(&format!("{} ", line.sign), on(Style::color(sign_color)));
+    for mut span in code {
+        span.style.background = background;
+        span.text = span.text.replace('\t', "    ");
+        row.spans.push(span);
+    }
     let hanging = display_width(INDENT) + number_width + 3;
     wrap_line(&row, width, hanging)
 }

@@ -10,6 +10,7 @@ pub mod delegate;
 pub mod doctor;
 pub mod error;
 pub mod glob;
+pub mod highlight;
 pub mod images;
 pub mod markdown;
 pub mod media;
