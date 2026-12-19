@@ -107,3 +107,140 @@ records each plugin's commit. `prodip update` downloads the newest GitHub
 release, checks its SHA-256 checksum, writes the new binary beside the old
 one and renames it over the old one. Prodip never updates or checks for
 updates in the background. The database upgrades its own schema on start.
+
+## D-010 · 2026-12-19 · Sessions as append-only JSONL files
+
+Replaces the SQLite storage in D-007. Each session is one JSONL file (one JSON
+object per line) under `~/.local/share/prodip/sessions/`, and each message and
+tool step is appended the moment it happens. Every line has an `id` and a
+`parentId`, as in pi's session format, so one file can hold branches. A crash
+loses at most the line being written, and the file is readable with `cat`.
+Search of old sessions scans the files; an index is added only if that gets
+slow. Claude Code, pi and Codex CLI store sessions the same way.
+Rejected: rusqlite (a crate and a schema for no gain on a PC), sqlx (async
+and macro weight), turso (not yet 1.0), redb (no search).
+
+## D-011 · 2026-12-19 · Inline terminal interface on crossterm
+
+Replaces ratatui in D-007. Prodip draws in the terminal's normal screen, not
+the alternate screen, so the terminal's own scrollback, search and selection
+keep working. Finished messages are printed once; only a bottom block
+(status line, input, permission prompt) is redrawn, from the first changed
+line, inside synchronized-output sequences to avoid flicker. pi, Claude Code
+and Codex CLI all keep history in normal scrollback. crossterm handles raw
+keys and colours; the renderer is our own code.
+Keys follow Claude Code: Esc stops the run, Shift+Tab cycles the permission
+mode, `/` starts a command; the status line shows model, tokens and the
+cost OpenRouter reports. The exact bindings are checked against Claude Code
+when built.
+Rejected: ratatui, a widget toolkit larger than a chat log needs; Codex CLI
+uses it with a large custom layer on top.
+
+## D-012 · 2026-12-19 · Claude Code-style permissions, bubblewrap sandbox
+
+Replaces the Landlock preference in D-006; the user chose bubblewrap and
+Claude Code's permission style.
+Permissions: modes `default` (ask before changes), `acceptEdits` (edits
+run, commands ask), `plan` (read-only) and `bypass` (containers only).
+Rules look like `Bash(git log *)`, `Edit(src/**)`, `Read(./.env)`,
+`WebFetch(domain:docs.rs)`; they are checked deny, then ask, then allow, and
+the first match wins, so an allow rule never overrides a deny. Rules come
+from three layers: global, project and the user's private project file.
+Jonaki's extra rule is kept: after a thread reads outside content, any call
+that sends data out asks.
+Sandbox: commands run under `bwrap`, started with `std::process::Command`
+and the walls passed as arguments: the system read-only, only the project
+and `/tmp` writable, `~/.ssh`, `~/.aws` and Prodip's config hidden, and
+`--unshare-net` for no network. Codex CLI does the same and keeps Landlock
+only as a legacy option. A seccomp filter and a network allowlist through a
+host proxy, as in Claude Code's sandbox-runtime, follow in a later stage.
+
+## D-013 · 2026-12-19 · Plugins follow Agent Skills, MCP and Claude Code hooks
+
+Replaces the tool protocol in D-008. A plugin folder holds `skills/`,
+`commands/`, `hooks/` and an MCP config, with an optional manifest, as in
+Claude Code's plugin layout.
+- Skills use the Agent Skills format (agentskills.io): a folder with
+  `SKILL.md` and optional scripts. A small ability is a skill plus a script
+  the agent runs through `bash`, so it puts no tool schema in the prompt.
+  Skills written for Claude Code work unchanged.
+- A tool that keeps state between calls is an MCP server, connected through
+  rmcp; any existing MCP server works.
+- Hooks follow Claude Code: the event as JSON on stdin, exit 2 blocks with
+  stderr as the reason, other non-zero exits only warn.
+Rejected: our own `--describe` tool protocol, a third way in that no other
+tool speaks.
+
+## D-014 · 2026-12-19 · Signed releases
+
+Amends D-009. Each release carries a minisign signature, and `prodip update`
+verifies it with minisign-verify before the rename. A checksum served from
+the same place as the binary does not prove who built it; a signature does.
+Rejected: the self_update crate, more code than the swap needs.
+
+## D-015 · 2026-12-19 · OpenRouter settings, taken from Jonaki
+
+Amends D-005. Only OpenRouter is built for now; other services wait. The
+config keeps Jonaki's OpenRouter options:
+- the model list from `GET /api/v1/models`, with prices (Jonaki D-105);
+- per model, chosen providers from `GET /api/v1/models/{id}/endpoints`, sent
+  as `provider.order` with `allow_fallbacks` (Jonaki D-159);
+- a routing choice and privacy settings (`data_collection`, `zdr`);
+- reasoning effort per model;
+- `cache_control: {type: "ephemeral"}` for models whose id starts with
+  `anthropic/` (Jonaki D-175);
+- a background model for titles and summaries, and a model per subagent
+  type (Jonaki D-195, D-065).
+A model service is plain config data (`base_url`, `key_env`, wire format),
+as in Codex CLI, so a second service is a new entry, not a new trait.
+
+## D-016 · 2026-12-19 · Image, vector and video generation through OpenRouter
+
+As in Jonaki D-160, D-169 and D-170: `generate_image` (`POST
+/api/v1/images`), `generate_vector_image` (models whose output format is
+exactly `["svg"]`) and `generate_video` (`POST /api/v1/videos`, polled,
+pending jobs saved so a stopped run can collect them). Files go to the
+session's folder and the tool returns the path, size, model and cost. Each
+call asks, because it spends money. A tool appears in the prompt only when a
+model of its kind is set, so the prompt stays short for users who do not
+use them.
+
+## D-017 · 2026-12-19 · Images in and out of the terminal
+
+In: Ctrl+V pastes a screenshot from the clipboard (through `wl-paste` or
+`xclip`), a dropped or typed image path is attached, and `read` on an image
+sends it to a model that accepts images. Large images are scaled down first,
+because image tokens cost money.
+Out: in terminals with the kitty graphics protocol (kitty, Ghostty, WezTerm)
+or iTerm2's protocol, images such as generated pictures and screenshots are
+shown inline. Other terminals get the file path.
+
+## D-018 · 2026-12-19 · Crate list
+
+Replaces the list in D-007. Each crate is still confirmed with the user when
+the code that needs it is written.
+
+| Crate | For |
+|---|---|
+| tokio (only needed features) | async runtime |
+| reqwest (rustls) | HTTP and streaming |
+| serde, serde_json | JSON |
+| toml | config |
+| crossterm | terminal keys and colours |
+| base64 | images to the model and to the terminal |
+| image (png, jpeg, webp only) | scaling and converting images |
+| rmcp | MCP servers |
+| minisign-verify | release signatures |
+| libseccomp | seccomp filter in the sandbox |
+| landlock | optional second sandbox layer |
+
+libseccomp links the system's C library; seccompiler (pure Rust, last
+release 2025-03) is the fallback if that is a problem.
+
+## D-019 · 2026-12-19 · Codex CLI as a reference for Rust problems
+
+Codex CLI is written in Rust. When a problem comes from the choice of Rust
+(a crate that is missing or immature, the sandbox, terminal handling,
+streaming, packaging), Codex's solution is one place to look. It is not the
+design reference: Prodip's design follows its own decisions. Codex is
+Apache-2.0, so code adapted from it keeps its notice.

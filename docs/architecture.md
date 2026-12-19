@@ -1,9 +1,9 @@
 # Architecture
 
-Prodip is a terminal AI agent in Rust. A user types a request; the agent sends
-it to a model on OpenRouter, runs the tools the model asks for, and shows and
-saves every step. This document describes each part and the crate it uses.
-The choices behind it are in `decisions.md`.
+Prodip is a terminal coding agent in Rust. A user types a request; the agent
+sends it to a model on OpenRouter, runs the tools the model asks for, and
+shows and saves every step. This document describes each part and the crate
+it uses; `decisions.md` records why.
 
 ## Layout
 
@@ -12,148 +12,184 @@ with two crates:
 
 | Crate | Kind | Holds |
 |---|---|---|
-| `prodip-core` | library | agent loop, model client, built-in tools, approvals, storage, plugins |
+| `prodip-core` | library | agent loop, model client, built-in tools, permissions, sandbox, sessions, plugins |
 | `prodip` | binary | command line, terminal interface, banner, `update` |
 
-Both the terminal interface and the headless mode use `prodip-core`, and a
-desktop window added later would be a third user of it.
-
-Files on disk follow the XDG convention:
+The terminal interface and the headless mode both use `prodip-core`; a
+desktop window added later would be a third user.
 
 | Path | Holds |
 |---|---|
-| `~/.config/prodip/config.toml` | model, approval mode, limits |
-| `~/.local/share/prodip/prodip.db` | every thread, message and step |
+| `~/.config/prodip/config.toml` | models, OpenRouter options, permission mode and rules, limits |
+| `~/.local/share/prodip/sessions/` | one JSONL file per session, plus generated files |
 | `~/.local/share/prodip/plugins/` | the user's plugins and `plugins.lock` |
-| `<repository>/.prodip/` | project plugins, loaded only after the user trusts the repository |
+| `<repository>/.prodip/` | project rules and plugins, loaded after the user trusts the repository |
 
-## Parts of the core
-
-### Agent loop
+## Agent loop
 
 The agent loop turns one user message into a finished answer. It sends the
-conversation and the tool list to the model; if the reply contains tool calls,
-it asks for approval where needed, runs them, appends their results and sends
-again. It stops when the model replies with text only, when the user presses
-Stop, or when a step limit from the config is reached.
+conversation and the tool list to the model; if the reply has tool calls, it
+checks permissions, runs them, appends the results and sends again. It stops
+when the model replies with text only, when the user presses Esc, or at the
+step limit from the config.
 
-Example: the user types "summarise notes.md". The model replies with a call
-`read {"path":"notes.md"}`; the loop runs it without asking, because `read`
-is read-only; the file text goes back; the model replies with the summary and
-the loop ends after two model calls.
+Example: the user types "summarise notes.md". The model calls
+`read {"path":"notes.md"}`; `read` is read-only, so it runs at once; the
+model then replies with the summary, and the loop ends after two model calls.
 
-Crate: tokio, an async runtime. It lets one thread stream the model's reply,
-run tools and listen for the Stop key at the same time.
+Crate: tokio. It streams the reply, runs tools and watches the keyboard at
+the same time on one thread.
 
-### Model client
+## Model client
 
-The model client sends one request to
-`https://openrouter.ai/api/v1/chat/completions` with `stream: true` and
-yields text pieces and finished tool calls as they arrive. OpenRouter streams
-in server-sent events (SSE): lines such as `data: {...}`, ending with
-`data: [DONE]`. Our own parser of about 50 lines reads them.
+The client sends a request to `https://openrouter.ai/api/v1/chat/completions`
+with `stream: true` and yields text pieces and finished tool calls as they
+arrive. The stream is server-sent events (SSE): lines such as `data: {...}`,
+ending with `data: [DONE]`; the last chunk carries token counts and cost.
+Our own parser of about 50 lines reads it.
 
-Crates: reqwest for HTTP, with rustls for TLS so that the binary needs no
-system OpenSSL; serde and serde_json to turn JSON into Rust types and back.
-A malformed tool call becomes a clear error that goes back to the model.
+The OpenRouter options come from Jonaki: the model list with prices, chosen
+providers per model with fallbacks, routing and privacy settings, reasoning
+effort, `cache_control` for `anthropic/` models, a background model and a
+model per subagent type. A model service is plain config data (`base_url`,
+`key_env`, wire format). The key comes from `OPENROUTER_API_KEY`.
 
-### System prompt
+Crates: reqwest (rustls, so no system OpenSSL), serde and serde_json.
+
+## System prompt
 
 The system prompt is built in a fixed order: who Prodip is, the tool list,
-the user's instructions, one line per skill. The parts that change least come
-first, so that OpenRouter's prompt caching reuses them. The date and time go
-at the front of each user message, never into the system prompt. The target
-is under about 1,500 tokens for the prompt plus tool schemas. Before the first
-reply the banner shows an estimate (characters divided by four, marked `~`);
-after it, the exact count OpenRouter reports.
+the user's instructions, one line per skill. The least-changing parts come
+first, so prompt caching reuses them; the date goes at the front of each
+user message, never into the system prompt. The target is under about 1,500
+tokens including tool schemas. Before the first reply the banner shows an
+estimate (characters divided by four, marked `~`); after it, the count
+OpenRouter reports.
 
-### Built-in tools
+## Tools
 
-Four tools live in the core: `read`, `write`, `edit` and `bash`. On a PC,
-`bash` reaches git, Python, Node and every installed program, so search and
-code running need no tool of their own. A tool returns text; output longer
-than the configured limit is cut, with a line saying how to read the rest.
+Four tools are always present: `read`, `write`, `edit` and `bash`. `bash`
+reaches git, Python, Node and every installed program. `read` on an image
+sends the image to a model that accepts images.
 
-### Approvals
+Three media tools appear only when a model of their kind is set:
+`generate_image`, `generate_vector_image` and `generate_video`, all through
+OpenRouter. They save files to the session's folder and return path, size,
+model and cost.
 
-Every tool has a risk level: read-only, changes files, or sends data out.
-Read-only calls run at once. Other calls show the command and wait for allow
-once, allow for this thread, or deny. `bash` always counts as a change,
-because its effect cannot be known in advance. The rules follow Jonaki's
-`ApprovalPolicy`, including the one that asks before sending data out after
-the thread has read outside content such as a web page.
+Output longer than the configured limit is cut, with a line saying how to
+read the rest.
 
-### Storage
+## Permissions
 
-Each message and each tool step is written to SQLite the moment it happens, so
-a crash or Stop loses nothing. FTS5, SQLite's full-text index, makes old
-threads searchable. The schema version lives in SQLite's `user_version`, and
-Prodip applies missing upgrades on start.
+Every tool call passes one pure function (a function whose answer depends
+only on its inputs) before it runs.
 
-Crate: rusqlite, built with SQLite bundled so that no system library is
-needed.
+| Mode | Behaviour |
+|---|---|
+| `default` | read-only calls run; edits, commands and network calls ask |
+| `acceptEdits` | file edits run; commands ask |
+| `plan` | read-only; nothing changes |
+| `bypass` | everything runs; for containers only |
 
-### Config
+Rules look like `Bash(git log *)`, `Edit(src/**)`, `Read(./.env)` and
+`WebFetch(domain:docs.rs)`. They are checked deny, then ask, then allow; the
+first match wins. They come from the global config, the project's
+`.prodip/` and the user's private project file. After a session reads
+outside content, a call that sends data out always asks. A prompt offers
+allow once, allow for this session, or deny.
 
-One TOML file holds the model name, the approval mode and the limits. The
-OpenRouter key is not in it; it comes from `OPENROUTER_API_KEY`.
+## Sandbox
 
-Crate: toml, read through serde.
+Commands run under bubblewrap (`bwrap`), started with
+`std::process::Command`:
+
+| Wall | bwrap arguments |
+|---|---|
+| system read-only | `--ro-bind / /` |
+| project and `/tmp` writable | `--bind <project> <project>`, `--tmpfs /tmp` |
+| secrets hidden | `--tmpfs ~/.ssh`, `--tmpfs ~/.aws`, `--tmpfs ~/.config/prodip` |
+| no network | `--unshare-net` |
+| no strays after Esc | `--die-with-parent`, own process group |
+| no leaked keys | an emptied environment |
+
+Later: a seccomp filter (libseccomp) and a network allowlist through a host
+proxy; Landlock as an optional second layer.
+
+## Sessions
+
+Each session is a JSONL file; each message and step is one line, appended
+when it happens, with `id` and `parentId` so a file can hold branches.
+Search scans the files.
+
+## Terminal interface
+
+Prodip draws in the normal screen. Finished messages are printed once into
+scrollback; only the bottom block (status line, input, permission prompt) is
+redrawn, from the first changed line, inside synchronized-output sequences.
+Esc stops the run, Shift+Tab cycles the permission mode, `/` starts a
+command. The status line shows model, tokens and cost.
+
+Images: Ctrl+V pastes a screenshot (through `wl-paste` or `xclip`); an image
+path can be attached. Terminals with the kitty graphics protocol (kitty,
+Ghostty, WezTerm) or iTerm2's protocol show images inline; others print the
+path.
+
+The start-up banner is in decision D-003.
+
+Crates: crossterm; base64 and image (png, jpeg, webp) for images.
 
 ## Plugins
 
-A plugin is a folder, usually a git repository:
+A plugin is a folder, usually a git repository, laid out like a Claude Code
+plugin:
 
 ```
 github/
-  plugin.toml          name, version, description, minimum Prodip version
-  tools/gh-pr-list     any executable
-  skills/pr-review.md
+  plugin.toml               optional: name, version, minimum Prodip version
+  skills/pr-review/SKILL.md
+  skills/pr-review/list-prs.sh
   commands/review.md
-  hooks/before-tool
-  mcp.toml             optional
+  hooks/hooks.toml
+  mcp.toml
 ```
-
-Prodip finds each part by its folder name.
 
 | Part | What it does | Protocol |
 |---|---|---|
-| Tool | an action the model can call | `tool --describe` prints JSON with `name`, `description`, `parameters` (JSON Schema), `risk` and `protocol: 1`. A call sends the arguments as JSON on stdin; stdout is the result; a non-zero exit is an error. The core enforces a time limit. |
-| Skill | know-how the model reads when a task needs it | the prompt lists its name and first line; the model reads the file with `read` |
+| Skill | know-how plus optional scripts | Agent Skills format; the prompt lists name and description, the model reads `SKILL.md` when needed and runs its scripts with `bash` |
 | Command | a shortcut the user types | `commands/review.md` becomes `/review`; `$ARGS` is replaced with the rest of the line |
-| Hook | allows or blocks an event | events `session-start`, `before-message`, `before-tool`, `after-tool`, `after-run`; the event arrives as JSON on stdin; exit 0 continues, any other exit blocks with stderr as the reason |
-| MCP server | a tool that keeps state between calls, such as a logged-in browser | started from `mcp.toml`, connected through rmcp, switched on per thread |
+| Hook | allows or blocks an event | Claude Code's protocol: event JSON on stdin, exit 2 blocks with stderr as the reason, other non-zero exits warn |
+| MCP server | a tool that keeps state between calls | started from `mcp.toml`, connected through rmcp |
 
-The `protocol` number lets a later Prodip change these rules and recognise old
-plugins. Web search and fetching ship as official plugins rather than core
-code.
-
-Plugins cannot change the screen. A plugin that needs to would require code
-inside the Prodip process, such as embedded Lua; that waits for a real case.
+Plugins cannot change the screen.
 
 ## Updates
 
 | What | Command | How |
 |---|---|---|
-| Install a plugin | `prodip plugin add <git-url>` | lists the plugin's tools and hooks, asks, then runs `git clone` |
-| Update plugins | `prodip plugin update [name]` | `git pull`, records the new commit in `plugins.lock`, shows what changed |
+| Install a plugin | `prodip plugin add <git-url>` | lists its skills, hooks and servers, asks, runs `git clone` |
+| Update plugins | `prodip plugin update [name]` | `git pull`, records the commit in `plugins.lock` |
 | Remove or disable | `prodip plugin remove\|disable <name>` | deletes the folder or marks it off |
-| Update Prodip | `prodip update` | downloads the release for this platform, checks the SHA-256 checksum, writes it beside the binary and renames it over the old one |
+| Update Prodip | `prodip update` | downloads the release, verifies its minisign signature, renames it over the old binary |
 
-A failed download leaves the installed binary untouched, because the rename
-happens only after the check. Nothing updates in the background.
+Nothing updates in the background.
+
+## Crates
+
+tokio, reqwest, serde, serde_json, toml, crossterm, base64, image, rmcp,
+minisign-verify, libseccomp, landlock. Each is confirmed when the code that
+needs it is written.
 
 ## Build stages
 
-1. Core and headless mode: `prodip "question"` streams an answer using the
-   four built-in tools, OpenRouter and SQLite.
-2. Terminal interface: streaming chat, a step list, Stop, approval prompts,
-   the banner.
-3. Plugins: tools, skills, commands and hooks.
-4. Threads and memory: per-thread history, a memory index, search of old
-   threads.
-5. Web: search, fetch and YouTube summaries as official plugins.
+1. Core and headless mode: `prodip "question"` streams an answer with the four
+   tools, OpenRouter and JSONL sessions.
+2. Terminal interface: inline rendering, permission prompts, the banner,
+   images in and out.
+3. Sandbox: bubblewrap walls for `bash`.
+4. Plugins: skills, commands, hooks.
+5. OpenRouter options and media tools.
 6. MCP servers and subagents.
 
-Later: a desktop window, Landlock, scheduled tasks, more model services,
-`prodip update`.
+Later: seccomp and the network proxy, a desktop window, other model
+services, `prodip update`.
