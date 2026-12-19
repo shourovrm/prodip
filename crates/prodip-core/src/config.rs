@@ -1,0 +1,331 @@
+//! Settings from `config.toml`. Three files are read in order, later ones
+//! overriding earlier ones: the user's `~/.config/prodip/config.toml`, then,
+//! in a trusted project, `.prodip/config.toml` and `.prodip/config.local.toml`.
+//! Permission rule lists are joined instead of replaced, so a project can add
+//! rules but never drop the user's deny rules.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use serde::Deserialize;
+use toml::{Table, Value};
+
+use crate::{Context, Result, paths};
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Config {
+    /// The OpenRouter model id for the conversation.
+    pub model: String,
+    /// A cheap model for titles and summaries; the main model when unset.
+    pub background_model: Option<String>,
+    /// Subagent type, such as `"explore"`, to the model it uses.
+    pub subagent_models: BTreeMap<String, String>,
+    pub openrouter: OpenRouterConfig,
+    /// Options for one model, keyed by its id.
+    pub models: BTreeMap<String, ModelOptions>,
+    pub media: MediaConfig,
+    pub permissions: PermissionsConfig,
+    pub sandbox: SandboxConfig,
+    pub limits: Limits,
+    /// MCP servers by name.
+    pub mcp: BTreeMap<String, McpServerConfig>,
+    /// Hook event, such as `"before-tool"`, to the commands it runs.
+    pub hooks: BTreeMap<String, Vec<String>>,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            model: "qwen/qwen4-35b-a3b".to_string(),
+            background_model: None,
+            subagent_models: BTreeMap::new(),
+            openrouter: OpenRouterConfig::default(),
+            models: BTreeMap::new(),
+            media: MediaConfig::default(),
+            permissions: PermissionsConfig::default(),
+            sandbox: SandboxConfig::default(),
+            limits: Limits::default(),
+            mcp: BTreeMap::new(),
+            hooks: BTreeMap::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct OpenRouterConfig {
+    pub base_url: String,
+    /// The environment variable holding the API key. The key itself is never
+    /// written to a file.
+    pub key_env: String,
+    /// `"price"`, `"throughput"` or `"latency"`; OpenRouter's default when unset.
+    pub sort: Option<String>,
+    /// `"deny"` keeps requests away from providers that store prompts.
+    pub data_collection: Option<String>,
+    /// Only providers with zero data retention.
+    pub zdr: Option<bool>,
+}
+
+impl Default for OpenRouterConfig {
+    fn default() -> Self {
+        Self {
+            base_url: "https://openrouter.ai/api/v1".to_string(),
+            key_env: "OPENROUTER_API_KEY".to_string(),
+            sort: None,
+            data_collection: None,
+            zdr: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ModelOptions {
+    /// Providers to try in order, such as `["deepinfra/fp4"]`.
+    pub providers: Vec<String>,
+    /// Whether OpenRouter may use other providers when these fail.
+    pub allow_fallbacks: bool,
+    /// `"none"`, `"low"`, `"medium"` or `"high"`.
+    pub reasoning_effort: Option<String>,
+}
+
+impl Default for ModelOptions {
+    fn default() -> Self {
+        Self {
+            providers: Vec::new(),
+            allow_fallbacks: true,
+            reasoning_effort: None,
+        }
+    }
+}
+
+/// Media tools appear only when their model is set.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct MediaConfig {
+    pub image_model: Option<String>,
+    pub vector_model: Option<String>,
+    pub video_model: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Mode {
+    /// Read-only calls run; anything else asks.
+    #[default]
+    Default,
+    /// File edits run; commands and network calls ask.
+    AcceptEdits,
+    /// Only read-only calls run.
+    Plan,
+    /// Everything runs. Meant for containers.
+    Bypass,
+}
+
+/// Rules such as `Bash(git log *)`. Deny is checked first, then ask, then allow.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct PermissionsConfig {
+    pub mode: Mode,
+    pub allow: Vec<String>,
+    pub ask: Vec<String>,
+    pub deny: Vec<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SandboxConfig {
+    /// Run `bash` under bubblewrap.
+    pub enabled: bool,
+    /// Folders writable besides the project and `/tmp`.
+    pub writable: Vec<String>,
+    /// Folders replaced by an empty one. `~` means the home folder.
+    pub hidden: Vec<String>,
+    /// Whether commands may use the network. On until the allowlist proxy
+    /// exists, because builds and git need it.
+    pub network: bool,
+}
+
+impl Default for SandboxConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            writable: Vec::new(),
+            hidden: ["~/.ssh", "~/.aws", "~/.gnupg", "~/.config/prodip"]
+                .map(String::from)
+                .to_vec(),
+            network: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Limits {
+    /// Model calls per user message before the run stops.
+    pub max_steps: u32,
+    /// Tool output longer than this is cut, with a note on how to read on.
+    pub tool_output_chars: usize,
+    pub bash_timeout_secs: u64,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            max_steps: 50,
+            tool_output_chars: 30_000,
+            bash_timeout_secs: 120,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct McpServerConfig {
+    pub command: String,
+    pub args: Vec<String>,
+    pub env: BTreeMap<String, String>,
+}
+
+impl Config {
+    /// Reads the user's config and, when `trusted`, the project's.
+    ///
+    /// # Errors
+    /// Fails on a file that exists but cannot be read or parsed.
+    pub fn load(project_dir: &Path, trusted: bool) -> Result<Self> {
+        let mut files = vec![paths::config_dir()?.join("config.toml")];
+        if trusted {
+            files.push(project_dir.join(".prodip/config.toml"));
+            files.push(project_dir.join(".prodip/config.local.toml"));
+        }
+        Self::from_files(&files)
+    }
+
+    /// Merges the files that exist, in order. Missing files are skipped.
+    ///
+    /// # Errors
+    /// Fails on a file that exists but cannot be read or parsed.
+    pub fn from_files(files: &[PathBuf]) -> Result<Self> {
+        let mut merged = Table::new();
+        for file in files {
+            if !file.exists() {
+                continue;
+            }
+            let text = fs::read_to_string(file).context(format!("reading {}", file.display()))?;
+            let layer: Table = toml::from_str(&text).context(format!("parsing {}", file.display()))?;
+            merge(&mut merged, layer, "");
+        }
+        Value::Table(merged)
+            .try_into()
+            .context("checking the merged config")
+    }
+}
+
+/// Later values replace earlier ones; tables merge key by key; the rule lists
+/// under `[permissions]` are joined.
+fn merge(base: &mut Table, layer: Table, path: &str) {
+    for (key, value) in layer {
+        let key_path = if path.is_empty() {
+            key.clone()
+        } else {
+            format!("{path}.{key}")
+        };
+        match (base.get_mut(&key), value) {
+            (Some(Value::Table(existing)), Value::Table(added)) => merge(existing, added, &key_path),
+            (Some(Value::Array(existing)), Value::Array(added)) if key_path.starts_with("permissions.") => {
+                existing.extend(added);
+            }
+            (_, value) => {
+                base.insert(key, value);
+            }
+        }
+    }
+}
+
+/// Whether the user has said this project's `.prodip/` may be loaded. A cloned
+/// repository could carry hooks, so nothing in it runs before this.
+///
+/// # Errors
+/// Fails when the trust list exists but cannot be read.
+pub fn is_trusted(project_dir: &Path) -> Result<bool> {
+    let list = trust_list_path()?;
+    if !list.exists() {
+        return Ok(false);
+    }
+    let text = fs::read_to_string(&list).context(format!("reading {}", list.display()))?;
+    let project = project_dir.to_string_lossy();
+    Ok(text.lines().any(|line| line == project))
+}
+
+/// Adds the project to the trust list.
+///
+/// # Errors
+/// Fails when the trust list cannot be written.
+pub fn trust(project_dir: &Path) -> Result<()> {
+    use std::io::Write;
+    let list = trust_list_path()?;
+    if let Some(dir) = list.parent() {
+        fs::create_dir_all(dir).context(format!("creating {}", dir.display()))?;
+    }
+    let mut file = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&list)
+        .context(format!("opening {}", list.display()))?;
+    writeln!(file, "{}", project_dir.to_string_lossy()).context("writing the trust list")
+}
+
+fn trust_list_path() -> Result<PathBuf> {
+    Ok(paths::data_dir()?.join("trusted-projects"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn write_file(dir: &Path, name: &str, text: &str) -> PathBuf {
+        let path = dir.join(name);
+        fs::write(&path, text).unwrap();
+        path
+    }
+
+    #[test]
+    fn missing_files_give_the_defaults() {
+        let config = Config::from_files(&[PathBuf::from("/nonexistent/config.toml")]).unwrap();
+        assert_eq!(config.model, "qwen/qwen4-35b-a3b");
+        assert_eq!(config.permissions.mode, Mode::Default);
+        assert!(config.sandbox.enabled);
+    }
+
+    #[test]
+    fn later_files_override_values_and_join_rules() {
+        let dir = std::env::temp_dir().join(format!("prodip-config-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let user = write_file(
+            &dir,
+            "user.toml",
+            "model = \"a/one\"\n[permissions]\ndeny = [\"Read(./.env)\"]\n",
+        );
+        let project = write_file(
+            &dir,
+            "project.toml",
+            "model = \"b/two\"\n[permissions]\nmode = \"acceptEdits\"\ndeny = [\"Bash(rm *)\"]\n",
+        );
+        let config = Config::from_files(&[user, project]).unwrap();
+        assert_eq!(config.model, "b/two");
+        assert_eq!(config.permissions.mode, Mode::AcceptEdits);
+        assert_eq!(config.permissions.deny, ["Read(./.env)", "Bash(rm *)"]);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn an_unknown_key_is_an_error() {
+        let dir = std::env::temp_dir().join(format!("prodip-config-bad-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let file = write_file(&dir, "bad.toml", "modle = \"typo\"\n");
+        assert!(Config::from_files(&[file]).is_err());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+}
