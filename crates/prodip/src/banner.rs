@@ -1,23 +1,21 @@
-//! The start-up banner of decision D-003: a clay diya with a haloed flame and
-//! three status lines beside it.
+//! The start-up banner of decision D-003: a pixel-art clay diya with its
+//! flame, and three status lines beside it.
 
 use crossterm::style::Color;
 
 use crate::tui::text::{Line, Style};
 
-const CORE: Color = rgb(0xff, 0xf3, 0xb0);
 const AMBER: Color = rgb(0xff, 0xb7, 0x03);
-const ORANGE: Color = rgb(0xfb, 0x85, 0x00);
-const RED: Color = rgb(0xd9, 0x48, 0x0f);
-const GLOW: Color = rgb(0xc9, 0x8a, 0x10);
-const CLAY: Color = rgb(0xb5, 0x65, 0x2e);
 const LIGHT_CLAY: Color = rgb(0xe0, 0xa0, 0x6a);
 const GREY: Color = rgb(0x8a, 0x8a, 0x8a);
 const GREEN: Color = rgb(0xa7, 0xd9, 0x8a);
 
 /// The narrowest terminal that gets the full lamp; narrower ones get one line.
 const LAMP_MIN_WIDTH: u16 = 50;
-const LAMP_WIDTH: usize = 13;
+/// Columns between the lamp and the status lines.
+const GAP: &str = "   ";
+/// The lamp's terminal row beside which the status lines start.
+const STATUS_FIRST_ROW: usize = 1;
 
 const fn rgb(r: u8, g: u8, b: u8) -> Color {
     Color::Rgb { r, g, b }
@@ -42,21 +40,51 @@ pub fn lines(info: &BannerInfo<'_>, width: u16) -> Vec<Line> {
         }
         return vec![line];
     }
-    let mut lines = Vec::new();
-    for (row, pieces) in LAMP.iter().enumerate() {
-        let mut line = Line::default();
-        let mut width = 0;
-        for (text, shade) in *pieces {
-            width += text.chars().count();
-            line.push(text, Style::color(*shade));
-        }
-        line.push(&" ".repeat(LAMP_WIDTH - width), Style::default());
-        if let Some(status_line) = status.get(row) {
-            line.spans.extend(status_line.spans.clone());
-        }
-        lines.push(line);
+    let mut lines = lamp_rows();
+    for (index, status_line) in status.into_iter().enumerate() {
+        let line = &mut lines[STATUS_FIRST_ROW + index];
+        line.push(GAP, Style::default());
+        line.spans.extend(status_line.spans);
     }
     lines
+}
+
+/// The lamp in terminal rows. Each cell holds two pixels, one above the
+/// other: `▀` in the top pixel's colour over the bottom one's as background,
+/// `▄` when only the bottom is set, a space when neither is.
+fn lamp_rows() -> Vec<Line> {
+    LAMP.chunks(2)
+        .map(|pair| {
+            let mut line = Line::default();
+            for (top, bottom) in pair[0].chars().zip(pair[1].chars()) {
+                let (text, style) = match (shade(top), shade(bottom)) {
+                    (None, None) => (" ", Style::default()),
+                    (Some(top), None) => ("▀", Style::color(top)),
+                    (None, Some(bottom)) => ("▄", Style::color(bottom)),
+                    (Some(top), Some(bottom)) => ("▀", Style::color(top).on(bottom)),
+                };
+                line.push(text, style);
+            }
+            line
+        })
+        .collect()
+}
+
+/// The colour of a pixel in `LAMP`; `.` is empty.
+fn shade(pixel: char) -> Option<Color> {
+    let color = match pixel {
+        'F' => rgb(0xf8, 0x67, 0x00), // flame edge
+        'Y' => rgb(0xff, 0xd9, 0x02), // flame
+        'W' => rgb(0xff, 0xf4, 0xa0), // flame core
+        'R' => rgb(0xf5, 0x91, 0x02), // rim
+        'D' => rgb(0x5c, 0x19, 0x03), // oil inside
+        'L' => rgb(0xfb, 0xc1, 0x41), // light band
+        'C' => rgb(0xa9, 0x32, 0x0b), // clay
+        'H' => rgb(0xfb, 0xd9, 0x71), // light squares
+        'K' => rgb(0x77, 0x20, 0x07), // dark clay
+        _ => return None,
+    };
+    Some(color)
 }
 
 fn status_lines(info: &BannerInfo<'_>) -> Vec<Line> {
@@ -70,29 +98,22 @@ fn status_lines(info: &BannerInfo<'_>) -> Vec<Line> {
     vec![name, Line::styled(info.folder, Style::color(GREY)), tokens]
 }
 
-/// The lamp, row by row, as pieces of text with their colour.
-const LAMP: [&[(&str, Color)]; 6] = [
-    &[("   ", GREY), ("░", GLOW), ("▗▖", CORE), ("░", GLOW)],
-    &[
-        ("  ", GREY),
-        ("░", GLOW),
-        ("▟", ORANGE),
-        ("█", AMBER),
-        ("█", CORE),
-        ("▙", ORANGE),
-        ("░", GLOW),
-    ],
-    &[
-        ("  ", GREY),
-        ("░", GLOW),
-        ("▜", ORANGE),
-        ("██", AMBER),
-        ("▛", ORANGE),
-        ("░", GLOW),
-    ],
-    &[("   ", GREY), ("░", GLOW), ("▀▀", RED), ("░", GLOW)],
-    &[(" ", GREY), ("▜██████▛", CLAY)],
-    &[("   ", GREY), ("▀▀▀▀", CLAY)],
+/// The lamp as pixels, 13 wide and 14 tall; `shade` gives each letter's colour.
+const LAMP: [&str; 14] = [
+    "......F......",
+    ".....FYF.....",
+    ".....YYY.....",
+    ".....YWY.....",
+    ".....YWY.....",
+    ".....FYF.....",
+    "RRRRRDFDRRRRR",
+    "KRDDDDDDDDDRK",
+    "KCLLLLLLLLLCK",
+    "KCCCCCCCCCCCK",
+    ".CHCCHCHCCHC.",
+    "..KCCCCCCCK..",
+    "...KCCCCCK...",
+    ".............",
 ];
 
 /// 1240 becomes "1,240".
@@ -126,10 +147,18 @@ mod tests {
             .iter()
             .map(|line| line.text().trim_end().to_string())
             .collect();
-        assert_eq!(lines[0], "   ░▗▖░      prodip 0.1.0 · qwen/qwen4-35b-a3b");
-        assert_eq!(lines[1], "  ░▟██▙░     ~/repos/jonaki");
-        assert_eq!(lines[2], "  ░▜██▛░     prompt ~1,240 tokens");
-        assert_eq!(lines[4], " ▜██████▛");
+        assert_eq!(
+            lines,
+            [
+                "     ▄▀▄",
+                "     ▀▀▀        prodip 0.1.0 · qwen/qwen4-35b-a3b",
+                "     ▀▀▀        ~/repos/jonaki",
+                "▀▀▀▀▀▀▀▀▀▀▀▀▀   prompt ~1,240 tokens",
+                "▀▀▀▀▀▀▀▀▀▀▀▀▀",
+                " ▀▀▀▀▀▀▀▀▀▀▀",
+                "   ▀▀▀▀▀▀▀",
+            ]
+        );
     }
 
     #[test]
