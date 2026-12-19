@@ -1,8 +1,44 @@
-//! Reading the clipboard for Ctrl+V: a picture, or else text. The system's clipboard
-//! tools do the work, so no clipboard library is needed: `wl-paste` on
-//! Wayland, `xclip` on X11.
+//! The clipboard: Ctrl+V reads a picture or else text, and a mouse
+//! selection is copied into it. The system's clipboard tools do the work, so
+//! no clipboard library is needed: `wl-paste` and `wl-copy` on Wayland,
+//! `xclip` on X11.
 
-use std::process::Command;
+use std::io::Write;
+use std::process::{Command, Stdio};
+
+/// Puts text in the clipboard.
+///
+/// # Errors
+/// Says why it could not: no clipboard tool, or the tool failed.
+pub fn copy(text: &str) -> Result<(), String> {
+    let wayland = std::env::var_os("WAYLAND_DISPLAY").is_some();
+    let (program, arguments): (&str, &[&str]) = if wayland {
+        ("wl-copy", &[])
+    } else {
+        ("xclip", &["-selection", "clipboard", "-in"])
+    };
+    let mut child = Command::new(program)
+        .args(arguments)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|error| format!("{program} is needed to copy: {error}"))?;
+    if let Some(mut input) = child.stdin.take() {
+        input
+            .write_all(text.as_bytes())
+            .map_err(|error| format!("writing to {program}: {error}"))?;
+    }
+    // Both tools fork a helper that serves the clipboard and exit once
+    // their input is closed, so this wait is short.
+    let status = child
+        .wait()
+        .map_err(|error| format!("waiting for {program}: {error}"))?;
+    if !status.success() {
+        return Err(format!("{program} failed: {status}"));
+    }
+    Ok(())
+}
 
 /// The clipboard's picture as PNG bytes.
 ///

@@ -1,6 +1,7 @@
 //! Putting an agent together at start: config, plugins, skills, hooks, MCP
 //! servers, tools, the session and the system prompt.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -15,7 +16,7 @@ use prodip_core::plugins::{self, Plugin, mcp, skills};
 use prodip_core::session::{self, Session};
 use prodip_core::tool::{Tool, ToolContext};
 use prodip_core::tools::web_search::WebSearch;
-use prodip_core::{Result, media, paths, prompt, tools};
+use prodip_core::{Result, media, memory, paths, prompt, tools};
 
 pub struct Setup {
     pub agent: Agent,
@@ -59,11 +60,7 @@ pub async fn start(
         client,
         model: config.model.clone(),
         mode: config.permissions.mode,
-        context: ToolContext {
-            project_dir: project_dir.to_path_buf(),
-            session_dir: session.files_dir(),
-            sandbox: config.sandbox.clone(),
-        },
+        context: tool_context(project_dir, &session, &config, events),
         system_prompt: system_prompt(project_dir, trusted, &plugins, &config)?,
         tools,
         hooks,
@@ -72,6 +69,7 @@ pub async fn start(
         session: Some(session),
         context_window: None,
         last_prompt_tokens: 0,
+        usage_by_model: BTreeMap::new(),
         config,
     };
     let commands = commands::discover(&commands::command_dirs(project_dir, trusted, &plugins)?)?;
@@ -82,8 +80,25 @@ pub async fn start(
     })
 }
 
-/// The system prompt with the project's instructions and the skills: all of
-/// them except the unchosen ones in `~/.claude/skills`.
+/// What every tool call gets: the folders, the sandbox, and the channel
+/// `ask_user` sends its questions through.
+fn tool_context(
+    project_dir: &Path,
+    session: &Session,
+    config: &Config,
+    events: &Events,
+) -> ToolContext {
+    ToolContext {
+        project_dir: project_dir.to_path_buf(),
+        session_dir: session.files_dir(),
+        sandbox: config.sandbox.clone(),
+        events: Some(events.clone()),
+    }
+}
+
+/// The system prompt with the user's and the project's instructions, the
+/// memory index, and the skills: all of them except the unchosen ones in
+/// `~/.claude/skills`.
 fn system_prompt(
     project_dir: &Path,
     trusted: bool,
@@ -95,12 +110,16 @@ fn system_prompt(
         .unwrap_or_default()
         .join(".claude/skills");
     let chosen = skills::keep_chosen_claude_skills(found, &claude_dir, &config.claude_skills);
-    let instructions = prompt::project_instructions(project_dir);
-    Ok(prompt::system_prompt(
+    let user_instructions = memory::user_instructions()?;
+    let project_instructions = prompt::project_instructions(project_dir);
+    let memory = memory::prompt_section(project_dir)?;
+    Ok(prompt::system_prompt(&prompt::PromptParts {
         project_dir,
-        instructions.as_deref(),
-        &chosen,
-    ))
+        user_instructions: user_instructions.as_deref(),
+        project_instructions: project_instructions.as_deref(),
+        skills: &chosen,
+        memory: Some(memory.as_str()).filter(|section| !section.is_empty()),
+    }))
 }
 
 /// Built-in tools, media tools whose model is set, a web search tool when a

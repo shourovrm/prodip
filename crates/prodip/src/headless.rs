@@ -59,6 +59,10 @@ fn print_event(event: Event) {
         }
         Event::Notice(text) => eprintln!("{text}"),
         Event::Compacted(_) => eprintln!("Compacted the conversation into a summary."),
-        Event::Reasoning(_) | Event::Usage(_) | Event::ToolFinished { .. } => {}
+        // A headless run has no one to answer; the tool tells the model so.
+        Event::Question { reply, .. } => {
+            let _ = reply.send(None);
+        }
+        Event::Reasoning(_) | Event::Usage(_) | Event::ToolFinished { .. } | Event::Title(_) => {}
     }
 }

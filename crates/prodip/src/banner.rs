@@ -1,7 +1,9 @@
 //! The start-up banner of decision D-003: a clay diya with a haloed flame and
 //! three status lines beside it.
 
-use crossterm::style::{Color, Stylize};
+use crossterm::style::Color;
+
+use crate::tui::text::{Line, Style};
 
 const CORE: Color = rgb(0xff, 0xf3, 0xb0);
 const AMBER: Color = rgb(0xff, 0xb7, 0x03);
@@ -27,53 +29,45 @@ pub struct BannerInfo<'a> {
     pub prompt_tokens: u64,
 }
 
-/// The banner's lines, ready to print.
-pub fn lines(info: &BannerInfo<'_>, width: u16, color: bool) -> Vec<String> {
-    let status = status_lines(info, color);
+/// The banner's lines.
+pub fn lines(info: &BannerInfo<'_>, width: u16) -> Vec<Line> {
+    let status = status_lines(info);
     if width < LAMP_MIN_WIDTH {
-        return vec![format!("🪔 {}", status.join(&grey(" · ", color)))];
+        let mut line = Line::plain("🪔 ");
+        for (index, part) in status.into_iter().enumerate() {
+            if index > 0 {
+                line.push(" · ", Style::color(GREY));
+            }
+            line.spans.extend(part.spans);
+        }
+        return vec![line];
     }
-    let lamp = lamp_rows(color);
     let mut lines = Vec::new();
-    for (row, (art, visible_width)) in lamp.into_iter().enumerate() {
-        let padding = " ".repeat(LAMP_WIDTH - visible_width);
-        let status_line = status.get(row).cloned().unwrap_or_default();
-        lines.push(
-            format!("{art}{padding}{status_line}")
-                .trim_end()
-                .to_string(),
-        );
+    for (row, pieces) in LAMP.iter().enumerate() {
+        let mut line = Line::default();
+        let mut width = 0;
+        for (text, shade) in *pieces {
+            width += text.chars().count();
+            line.push(text, Style::color(*shade));
+        }
+        line.push(&" ".repeat(LAMP_WIDTH - width), Style::default());
+        if let Some(status_line) = status.get(row) {
+            line.spans.extend(status_line.spans.clone());
+        }
+        lines.push(line);
     }
     lines
 }
 
-fn status_lines(info: &BannerInfo<'_>, color: bool) -> Vec<String> {
+fn status_lines(info: &BannerInfo<'_>) -> Vec<Line> {
     let version = env!("CARGO_PKG_VERSION");
-    let name = if color {
-        "prodip".with(AMBER).to_string()
-    } else {
-        "prodip".to_string()
-    };
-    let model = if color {
-        info.model.with(LIGHT_CLAY).to_string()
-    } else {
-        info.model.to_string()
-    };
-    let tokens = format_count(info.prompt_tokens);
-    let tokens = if color {
-        tokens.with(GREEN).to_string()
-    } else {
-        tokens
-    };
-    vec![
-        format!("{name}{}{model}", grey(&format!(" {version} · "), color)),
-        grey(info.folder, color),
-        format!(
-            "{}{tokens}{}",
-            grey("prompt ~", color),
-            grey(" tokens", color)
-        ),
-    ]
+    let mut name = Line::styled("prodip", Style::color(AMBER));
+    name.push(&format!(" {version} · "), Style::color(GREY));
+    name.push(info.model, Style::color(LIGHT_CLAY));
+    let mut tokens = Line::styled("prompt ~", Style::color(GREY));
+    tokens.push(&format_count(info.prompt_tokens), Style::color(GREEN));
+    tokens.push(" tokens", Style::color(GREY));
+    vec![name, Line::styled(info.folder, Style::color(GREY)), tokens]
 }
 
 /// The lamp, row by row, as pieces of text with their colour.
@@ -100,33 +94,6 @@ const LAMP: [&[(&str, Color)]; 6] = [
     &[(" ", GREY), ("▜██████▛", CLAY)],
     &[("   ", GREY), ("▀▀▀▀", CLAY)],
 ];
-
-/// Each row of the lamp with its width in terminal columns.
-fn lamp_rows(color: bool) -> Vec<(String, usize)> {
-    let mut rows = Vec::new();
-    for pieces in LAMP {
-        let mut row = String::new();
-        let mut width = 0;
-        for (text, shade) in pieces {
-            width += text.chars().count();
-            row.push_str(&if color {
-                text.with(*shade).to_string()
-            } else {
-                (*text).to_string()
-            });
-        }
-        rows.push((row, width));
-    }
-    rows
-}
-
-fn grey(text: &str, color: bool) -> String {
-    if color {
-        text.with(GREY).to_string()
-    } else {
-        text.to_string()
-    }
-}
 
 /// 1240 becomes "1,240".
 fn format_count(count: u64) -> String {
@@ -155,7 +122,10 @@ mod tests {
 
     #[test]
     fn the_wide_banner_matches_the_design() {
-        let lines = lines(&info(), 80, false);
+        let lines: Vec<String> = lines(&info(), 80)
+            .iter()
+            .map(|line| line.text().trim_end().to_string())
+            .collect();
         assert_eq!(lines[0], "   ░▗▖░      prodip 0.1.0 · qwen/qwen4-35b-a3b");
         assert_eq!(lines[1], "  ░▟██▙░     ~/repos/jonaki");
         assert_eq!(lines[2], "  ░▜██▛░     prompt ~1,240 tokens");
@@ -164,7 +134,7 @@ mod tests {
 
     #[test]
     fn a_narrow_terminal_gets_one_line() {
-        let lines = lines(&info(), 40, false);
+        let lines: Vec<String> = lines(&info(), 40).iter().map(Line::text).collect();
         assert_eq!(
             lines,
             ["🪔 prodip 0.1.0 · qwen/qwen4-35b-a3b · ~/repos/jonaki · prompt ~1,240 tokens"]

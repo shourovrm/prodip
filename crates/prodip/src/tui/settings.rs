@@ -4,10 +4,12 @@
 use prodip_core::Result;
 use prodip_core::config::{self, Config, StatusItem, Value};
 
-use super::transcript;
+use super::text::{ACCENT, DIM, Line, SELECTED_BACKGROUND, Style};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Setting {
+    /// Opens the model list rather than changing in place.
+    BackgroundModel,
     AutoCompact,
     CompactAt,
     SandboxNetwork,
@@ -31,19 +33,29 @@ impl Panel {
         self.cursor = (self.cursor + 1).min(settings().len() - 1);
     }
 
-    pub fn lines(&self, config: &Config) -> Vec<String> {
-        let mut lines = vec![transcript::dim(
-            "Settings · ↑↓ move · Enter or Space change · Esc close",
-        )];
+    pub fn lines(&self, config: &Config) -> Vec<Line> {
+        let mut lines = vec![
+            Line::styled("Settings", Style::color(ACCENT).bold()),
+            Line::styled(
+                "↑↓ move · Enter or Space changes · Esc closes · saved at once",
+                Style::color(DIM),
+            ),
+        ];
         for (index, setting) in settings().into_iter().enumerate() {
-            let marker = if index == self.cursor { "›" } else { " " };
-            lines.push(format!(
-                "{marker} {:<28} {}",
-                label(setting),
-                value(setting, config)
-            ));
+            let text = format!("{:<30} {}", label(setting), value(setting, config));
+            if index == self.cursor {
+                let style = Style::default().on(SELECTED_BACKGROUND);
+                lines.push(Line::styled(&format!("› {text}"), style).filled(SELECTED_BACKGROUND));
+            } else {
+                lines.push(Line::plain(&format!("  {text}")));
+            }
         }
         lines
+    }
+
+    /// Whether the setting under the cursor is chosen from the model list.
+    pub fn picks_background_model(&self) -> bool {
+        settings()[self.cursor] == Setting::BackgroundModel
     }
 
     /// Changes the setting under the cursor in `config` and saves it.
@@ -52,6 +64,7 @@ impl Panel {
     /// Fails when the config file cannot be written.
     pub fn change(&self, config: &mut Config) -> Result<()> {
         match settings()[self.cursor] {
+            Setting::BackgroundModel => Ok(()),
             Setting::AutoCompact => {
                 config.compact.auto = !config.compact.auto;
                 config::set_user_value("compact.auto", Value::Boolean(config.compact.auto))
@@ -72,6 +85,7 @@ impl Panel {
 
 fn settings() -> Vec<Setting> {
     let mut all = vec![
+        Setting::BackgroundModel,
         Setting::AutoCompact,
         Setting::CompactAt,
         Setting::SandboxNetwork,
@@ -82,6 +96,7 @@ fn settings() -> Vec<Setting> {
 
 fn label(setting: Setting) -> String {
     match setting {
+        Setting::BackgroundModel => "Model for titles and summaries".to_string(),
         Setting::AutoCompact => "Auto-compact".to_string(),
         Setting::CompactAt => "Auto-compact at".to_string(),
         Setting::SandboxNetwork => "Network inside the sandbox".to_string(),
@@ -92,6 +107,7 @@ fn label(setting: Setting) -> String {
 fn value(setting: Setting, config: &Config) -> String {
     let on_off = |on: bool| if on { "on" } else { "off" }.to_string();
     match setting {
+        Setting::BackgroundModel => config.background_model.clone(),
         Setting::AutoCompact => on_off(config.compact.auto),
         Setting::CompactAt => format!("{}% of the context window", config.compact.at_percent),
         Setting::SandboxNetwork => on_off(config.sandbox.network),

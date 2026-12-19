@@ -1,76 +1,262 @@
-//! Commands typed with a leading `/`. Built-in ones manage the session;
-//! any other name is looked up among the user's and plugins' commands, whose
-//! text is sent to the model as a message.
+//! Commands typed with a leading `/`. Built-in ones manage the session and
+//! open windows; any other name is looked up among the user's and plugins'
+//! commands, whose text is sent to the model as a message.
 
-use std::io;
+use std::path::{Path, PathBuf};
+use std::process::Command as Process;
+use std::sync::Arc;
+use std::time::SystemTime;
 
+use prodip_core::config::{self, Value};
 use prodip_core::message::Message;
-use prodip_core::permissions;
+use prodip_core::models::{self, ModelInfo};
 use prodip_core::session::{self, Session};
+use prodip_core::{memory, permissions, prompt};
 
+use super::picker::{Picker, PickerItem};
+use super::reports;
 use super::settings::Panel;
-use super::view::{Ui, mode_name};
-use super::{App, Next, transcript};
+use super::text::Line;
+use super::transcript::Item;
+use super::turn::show_history;
+use super::view::{Purpose, Ui, Window, mode_name};
+use super::{App, Next, clipboard};
 use crate::setup;
 
-const HELP: &str = "/model [id]       show or change the model
-/mode             cycle the permission mode (also Shift+Tab)
-/compact [focus]  replace the conversation with a summary; focus says what to keep
-/config           settings: auto-compact, status line, sandbox network
-/new              start a new session
-/resume [n]       list this folder's sessions, or open number n
-/search text      find text in all sessions
-/quit, /q         leave (also Ctrl+D)
-Keys: Enter sends (queues during a run) · Ctrl+Enter sends now, stopping the run ·
-Shift+Enter new line · Esc stops a run · Ctrl+V pastes a picture or text";
+/// Every command for suggestions: built-in ones, then the user's and plugins'.
+pub fn commands(app: &App) -> Vec<(String, String)> {
+    let mut all: Vec<(String, String)> = reports::BUILT_IN
+        .iter()
+        .map(|(name, about)| ((*name).to_string(), (*about).to_string()))
+        .collect();
+    all.extend(
+        app.commands
+            .iter()
+            .map(|command| (command.name.clone(), command.description.clone())),
+    );
+    all
+}
 
-pub fn run(app: &mut App, ui: &mut Ui, line: &str) -> io::Result<Next> {
+pub fn run(app: &mut App, ui: &mut Ui, line: &str) -> Next {
     let (name, arguments) = line[1..].split_once(' ').unwrap_or((&line[1..], ""));
     let arguments = arguments.trim();
-    let lines = match name {
-        "help" => help_lines(app),
-        "quit" | "exit" | "q" => return Ok(Next::Quit),
-        "compact" => return Ok(Next::Compact(arguments.to_string())),
-        "config" => {
-            ui.settings = Some(Panel::default());
-            ui.redraw()?;
-            return Ok(Next::Wait);
-        }
-        "model" => change_model(app, ui, arguments),
+    match name {
+        "quit" | "exit" | "q" => return Next::Quit,
+        "compact" => return Next::Compact(arguments.to_string()),
+        "init" => return send_as_user(ui, "/init", prompt::INIT_PROMPT),
+        "model" if arguments.is_empty() => return Next::OpenModels(Purpose::Model),
+        "scoped-models" => return Next::OpenModels(Purpose::ScopedModels),
+        "model" => set_model(app, ui, arguments),
         "mode" => {
             ui.mode = permissions::next_mode(ui.mode);
-            vec![format!("mode: {}", mode_name(ui.mode))]
+            ui.flash(&format!("mode: {}", mode_name(ui.mode)));
         }
-        "new" => start_new_session(app),
-        "resume" => resume(app, arguments),
-        "search" => search(arguments),
+        "config" => ui.window = Some(Window::Settings(Panel::default())),
+        "new" => new_session(app, ui, false),
+        "clear" => new_session(app, ui, true),
+        "resume" => open_session_list(app, ui),
+        "fork" => fork(app, ui),
+        "title" => set_title(app, ui, arguments),
+        "export" => export(app, ui, arguments),
+        "copy" => copy_answer(ui),
+        "memory" => open_memory_list(app, ui),
+        "search" => search(ui, arguments),
+        "permissions" => permissions_command(app, ui, arguments),
+        _ => return report(app, ui, name, arguments),
+    }
+    Next::Wait
+}
+
+/// The commands that only open a window of lines, then custom commands.
+fn report(app: &App, ui: &mut Ui, name: &str, arguments: &str) -> Next {
+    let agent = &app.agent;
+    let (title, lines) = match name {
+        "help" => ("Commands", reports::help(&app.commands)),
+        "shortcuts" => ("Keyboard shortcuts", reports::shortcuts()),
+        "cost" => ("Cost", reports::cost(agent, ui.total_cost)),
+        "context" => ("Context", reports::context(agent, ui.context_window)),
+        "doctor" => ("Doctor", reports::doctor(&ui.config)),
+        "skills" => ("Skills", reports::skills(&agent.system_prompt)),
+        "mcp" => {
+            let names: Vec<String> = agent
+                .tools
+                .iter()
+                .map(|tool| tool.name().to_string())
+                .collect();
+            ("MCP servers", reports::mcp(&ui.config, &names))
+        }
         _ => return custom_command(app, ui, name, arguments),
     };
-    let lines: Vec<String> = lines.iter().map(|line| transcript::dim(line)).collect();
-    ui.print(&lines)?;
-    Ok(Next::Wait)
+    ui.window = Some(Window::Text {
+        title: title.to_string(),
+        lines,
+        scroll: 0,
+    });
+    Next::Wait
 }
 
-fn help_lines(app: &App) -> Vec<String> {
-    let mut lines: Vec<String> = HELP.lines().map(str::to_string).collect();
-    for command in &app.commands {
-        lines.push(format!("/{}  {}", command.name, command.description));
-    }
-    lines
+fn custom_command(app: &App, ui: &mut Ui, name: &str, arguments: &str) -> Next {
+    let Some(command) = app.commands.iter().find(|command| command.name == name) else {
+        ui.transcript.push(Item::Notice(format!(
+            "Unknown command /{name}; /help lists them."
+        )));
+        return Next::Wait;
+    };
+    send_as_user(
+        ui,
+        &format!("/{name} {arguments}"),
+        &command.expand(arguments),
+    )
 }
 
-fn change_model(app: &mut App, ui: &mut Ui, model: &str) -> Vec<String> {
-    if model.is_empty() {
-        return vec![format!("model: {}", app.agent.model)];
+/// Shows `shown` as the prompt and sends `text` to the model.
+fn send_as_user(ui: &mut Ui, shown: &str, text: &str) -> Next {
+    ui.transcript.push(Item::User(shown.trim().to_string()));
+    Next::Send(Message::user(text))
+}
+
+/// `#note`: saved to this project's memory, whose index the next sessions see.
+pub fn remember(app: &App, ui: &mut Ui, note: &str) {
+    if note.is_empty() {
+        return;
     }
+    match memory::remember(&app.agent.context.project_dir, note) {
+        Ok(path) => ui
+            .transcript
+            .push(Item::Notice(format!("Remembered in {}", path.display()))),
+        Err(error) => ui
+            .transcript
+            .push(Item::Error(format!("could not remember: {error}"))),
+    }
+}
+
+fn set_model(app: &mut App, ui: &mut Ui, model: &str) {
     app.agent.model = model.to_string();
     app.agent.context_window = None;
     ui.model = model.to_string();
     ui.context_window = None;
-    vec![format!("model: {model}")]
+    ui.flash(&format!("model: {model}"));
 }
 
-fn start_new_session(app: &mut App) -> Vec<String> {
+/// Ctrl+P: the scoped model after the current one.
+pub fn cycle_model(app: &mut App, ui: &mut Ui) {
+    let scoped = ui.config.scoped_models.clone();
+    if scoped.is_empty() {
+        ui.flash("No scoped models; /scoped-models pins some");
+        return;
+    }
+    let next = scoped
+        .iter()
+        .position(|model| *model == app.agent.model)
+        .map_or(0, |index| (index + 1) % scoped.len());
+    set_model(app, ui, &scoped[next]);
+}
+
+/// Opens a model list. `/model` lists the scoped models when there are
+/// some; the other lists show every model, fetched or read from the cache.
+pub async fn open_model_list(app: &App, ui: &mut Ui, purpose: Purpose) {
+    let scoped = ui.config.scoped_models.clone();
+    if purpose == Purpose::Model && !scoped.is_empty() {
+        let items = scoped
+            .iter()
+            .map(|id| PickerItem {
+                key: id.clone(),
+                label: id.clone(),
+                detail: String::new(),
+            })
+            .collect();
+        ui.window = Some(Window::Picker(Picker::single("Model", items), purpose));
+        return;
+    }
+    ui.flash("Loading the model list…");
+    // The flash is only seen if this draw happens before the fetch.
+    let _ = ui.draw();
+    let all = match models::all(&app.agent.client).await {
+        Ok(all) => all,
+        Err(error) => {
+            ui.transcript
+                .push(Item::Error(format!("could not list models: {error}")));
+            return;
+        }
+    };
+    let items = all.into_iter().map(model_item).collect();
+    let picker = match purpose {
+        Purpose::ScopedModels => Picker::multi("Scoped models", items, &scoped),
+        Purpose::BackgroundModel => Picker::single("Model for titles and summaries", items),
+        _ => Picker::single("Model", items),
+    };
+    ui.window = Some(Window::Picker(picker, purpose));
+}
+
+/// A model with its context window, prices per million tokens, and a
+/// warning when it cannot call tools.
+fn model_item(model: ModelInfo) -> PickerItem {
+    let tools = if model.supports_tools {
+        ""
+    } else {
+        " · no tools"
+    };
+    PickerItem {
+        detail: format!(
+            "{}k · ${:.2}/${:.2} per M{tools}",
+            model.context_length / 1000,
+            model.prompt_price,
+            model.completion_price
+        ),
+        label: model.id.clone(),
+        key: model.id,
+    }
+}
+
+/// Enter in a list: acts on the choice and closes the list.
+pub fn picked(app: &mut App, ui: &mut Ui) -> Next {
+    let Some(Window::Picker(picker, purpose)) = ui.window.take() else {
+        return Next::Wait;
+    };
+    if purpose == Purpose::ScopedModels {
+        save_scoped_models(ui, picker.chosen());
+        return Next::Wait;
+    }
+    let Some(key) = picker.current().map(|item| item.key.clone()) else {
+        return Next::Wait;
+    };
+    match purpose {
+        Purpose::Model => set_model(app, ui, &key),
+        Purpose::BackgroundModel => save_background_model(app, ui, &key),
+        Purpose::Resume => open_session(app, ui, Path::new(&key)),
+        Purpose::Memory => open_in_editor(ui, Path::new(&key)),
+        Purpose::ScopedModels => {}
+    }
+    Next::Wait
+}
+
+fn save_scoped_models(ui: &mut Ui, chosen: Vec<String>) {
+    let values = chosen.iter().cloned().map(Value::String).collect();
+    match config::set_user_value("scoped_models", Value::Array(values)) {
+        Ok(()) => ui.flash(&format!(
+            "{} scoped models saved; /model and Ctrl+P offer them",
+            chosen.len()
+        )),
+        Err(error) => ui.transcript.push(Item::Error(format!(
+            "could not save the scoped models: {error}"
+        ))),
+    }
+    ui.config.scoped_models = chosen;
+}
+
+fn save_background_model(app: &mut App, ui: &mut Ui, model: &str) {
+    if let Err(error) = config::set_user_value("background_model", Value::String(model.to_string()))
+    {
+        ui.transcript
+            .push(Item::Error(format!("could not save the model: {error}")));
+        return;
+    }
+    ui.config.background_model = model.to_string();
+    app.agent.config = Arc::new(ui.config.clone());
+    ui.window = Some(Window::Settings(Panel::default()));
+}
+
+fn new_session(app: &mut App, ui: &mut Ui, clear_window: bool) {
     let created = setup::sessions_dir()
         .and_then(|dir| Session::create(&dir, &app.agent.context.project_dir, &app.agent.model));
     match created {
@@ -78,69 +264,302 @@ fn start_new_session(app: &mut App) -> Vec<String> {
             app.agent.context.session_dir = session.files_dir();
             app.agent.session = Some(session);
             app.agent.messages.clear();
-            vec!["new session".to_string()]
+            app.agent.last_prompt_tokens = 0;
+            ui.title = None;
+            ui.prompt_tokens = app.agent.estimated_prompt_tokens();
+            ui.tokens_estimated = true;
+            if clear_window {
+                ui.transcript.clear();
+            }
+            ui.transcript.push(Item::Notice("New session.".to_string()));
         }
-        Err(error) => vec![format!("could not start a session: {error}")],
+        Err(error) => ui
+            .transcript
+            .push(Item::Error(format!("could not start a session: {error}"))),
     }
 }
 
-fn resume(app: &mut App, number: &str) -> Vec<String> {
-    let project = app.agent.context.project_dir.clone();
+/// This folder's sessions, newest first, to search and open.
+fn open_session_list(app: &App, ui: &mut Ui) {
+    let project = &app.agent.context.project_dir;
     let summaries = match setup::sessions_dir().and_then(|dir| session::list(&dir)) {
-        Ok(summaries) => summaries
-            .into_iter()
-            .filter(|summary| summary.project == project)
-            .collect::<Vec<_>>(),
-        Err(error) => return vec![format!("could not list sessions: {error}")],
-    };
-    let Ok(index) = number.parse::<usize>() else {
-        return summaries
-            .iter()
-            .enumerate()
-            .map(|(index, summary)| format!("{:>3}  {}", index + 1, summary.title))
-            .collect();
-    };
-    let Some(summary) = index.checked_sub(1).and_then(|index| summaries.get(index)) else {
-        return vec![format!("there is no session {index}")];
-    };
-    match Session::open(&summary.path) {
-        Ok((session, entries)) => {
-            app.agent.messages = session::messages_on_branch(&entries);
-            app.agent.context.session_dir = session.files_dir();
-            app.agent.session = Some(session);
-            vec![format!(
-                "resumed: {} ({} messages)",
-                summary.title,
-                app.agent.messages.len()
-            )]
+        Ok(summaries) => summaries,
+        Err(error) => {
+            ui.transcript
+                .push(Item::Error(format!("could not list sessions: {error}")));
+            return;
         }
-        Err(error) => vec![format!("could not open the session: {error}")],
+    };
+    let current = app
+        .agent
+        .session
+        .as_ref()
+        .map(|session| session.path().to_path_buf());
+    let items: Vec<PickerItem> = summaries
+        .into_iter()
+        .filter(|summary| summary.message_count > 0)
+        .filter(|summary| summary.project == *project && Some(&summary.path) != current.as_ref())
+        .map(|summary| PickerItem {
+            key: summary.path.display().to_string(),
+            detail: format!(
+                "{} · {} messages",
+                age(summary.modified),
+                summary.message_count
+            ),
+            label: summary.title,
+        })
+        .collect();
+    if items.is_empty() {
+        ui.flash("No earlier sessions in this folder");
+        return;
+    }
+    ui.window = Some(Window::Picker(
+        Picker::single("Resume a session", items),
+        Purpose::Resume,
+    ));
+}
+
+fn open_session(app: &mut App, ui: &mut Ui, path: &Path) {
+    match Session::open(path) {
+        Ok((session, entries)) => use_session(app, ui, session, &entries),
+        Err(error) => ui
+            .transcript
+            .push(Item::Error(format!("could not open the session: {error}"))),
     }
 }
 
-fn search(query: &str) -> Vec<String> {
-    if query.is_empty() {
-        return vec!["usage: /search text".to_string()];
+/// Makes the session current and shows its conversation.
+fn use_session(app: &mut App, ui: &mut Ui, session: Session, entries: &[session::Entry]) {
+    app.agent.messages = session::messages_on_branch(entries);
+    app.agent.context.session_dir = session.files_dir();
+    app.agent.session = Some(session);
+    app.agent.last_prompt_tokens = 0;
+    ui.transcript.clear();
+    show_history(ui, &app.agent.messages);
+    ui.prompt_tokens = app.agent.estimated_prompt_tokens();
+    ui.tokens_estimated = true;
+    ui.transcript.push(Item::Notice(format!(
+        "Resumed: {} messages.",
+        app.agent.messages.len()
+    )));
+}
+
+fn fork(app: &mut App, ui: &mut Ui) {
+    let Some(path) = app
+        .agent
+        .session
+        .as_ref()
+        .map(|session| session.path().to_path_buf())
+    else {
+        ui.flash("There is no session to fork");
+        return;
+    };
+    match session::fork(&path) {
+        Ok((session, entries)) => {
+            use_session(app, ui, session, &entries);
+            ui.transcript.push(Item::Notice(
+                "Forked: this is a copy; the original stays as it was.".to_string(),
+            ));
+        }
+        Err(error) => ui
+            .transcript
+            .push(Item::Error(format!("could not fork: {error}"))),
     }
-    match setup::sessions_dir().and_then(|dir| session::search(&dir, query)) {
-        Ok(hits) if hits.is_empty() => vec!["no matches".to_string()],
+}
+
+fn set_title(app: &mut App, ui: &mut Ui, title: &str) {
+    if title.is_empty() {
+        ui.flash("Usage: /title <text>");
+        return;
+    }
+    let saved = app
+        .agent
+        .session
+        .as_mut()
+        .map_or(Ok(()), |session| session.set_title(title));
+    match saved {
+        Ok(()) => ui.title = Some(title.to_string()),
+        Err(error) => ui
+            .transcript
+            .push(Item::Error(format!("could not save the title: {error}"))),
+    }
+}
+
+/// Saves the session as Markdown, by default in the project folder.
+fn export(app: &App, ui: &mut Ui, file: &str) {
+    let Some(session_path) = app
+        .agent
+        .session
+        .as_ref()
+        .map(|session| session.path().to_path_buf())
+    else {
+        ui.flash("There is no session to export");
+        return;
+    };
+    let target = if file.is_empty() {
+        PathBuf::from("prodip-session.md")
+    } else {
+        PathBuf::from(file)
+    };
+    let target = app.agent.context.project_dir.join(target);
+    let written = Session::open(&session_path)
+        .map(|(_, entries)| session::to_markdown(&entries))
+        .and_then(|markdown| std::fs::write(&target, markdown).map_err(Into::into));
+    match written {
+        Ok(()) => ui
+            .transcript
+            .push(Item::Notice(format!("Exported to {}", target.display()))),
+        Err(error) => ui
+            .transcript
+            .push(Item::Error(format!("could not export: {error}"))),
+    }
+}
+
+fn copy_answer(ui: &mut Ui) {
+    let Some(answer) = ui.transcript.last_answer().map(str::to_string) else {
+        ui.flash("There is no answer to copy yet");
+        return;
+    };
+    match clipboard::copy(&answer) {
+        Ok(()) => ui.flash("Copied the last answer"),
+        Err(reason) => ui.flash(&reason),
+    }
+}
+
+fn search(ui: &mut Ui, query: &str) {
+    if query.is_empty() {
+        ui.flash("Usage: /search <text>");
+        return;
+    }
+    let lines = match setup::sessions_dir().and_then(|dir| session::search(&dir, query)) {
+        Ok(hits) if hits.is_empty() => vec![Line::plain("No matches.")],
         Ok(hits) => hits
             .iter()
-            .take(20)
-            .map(|hit| format!("{}: {}", hit.path.display(), hit.text))
+            .take(50)
+            .map(|hit| Line::plain(&format!("{}: {}", hit.path.display(), hit.text)))
             .collect(),
-        Err(error) => vec![format!("search failed: {error}")],
+        Err(error) => vec![Line::plain(&format!("Search failed: {error}"))],
+    };
+    ui.window = Some(Window::Text {
+        title: format!("Sessions with “{query}”"),
+        lines,
+        scroll: 0,
+    });
+}
+
+/// `/permissions` lists the rules; `/permissions remove <rule>` takes one
+/// out of this project's local settings.
+fn permissions_command(app: &mut App, ui: &mut Ui, arguments: &str) {
+    if let Some(rule) = arguments.strip_prefix("remove ") {
+        let removed = config::remove_local_allow_rule(&app.agent.context.project_dir, rule.trim());
+        match removed {
+            Ok(true) => ui.flash(&format!(
+                "Removed {}; it applies from the next session",
+                rule.trim()
+            )),
+            Ok(false) => ui.flash("No such rule in .prodip/config.local.toml"),
+            Err(error) => ui
+                .transcript
+                .push(Item::Error(format!("could not remove the rule: {error}"))),
+        }
+        return;
+    }
+    let lines = reports::permissions(&ui.config, app.agent.grants.rules());
+    ui.window = Some(Window::Text {
+        title: "Permissions".to_string(),
+        lines,
+        scroll: 0,
+    });
+}
+
+/// The instruction and memory files, to open one in an editor.
+fn open_memory_list(app: &App, ui: &mut Ui) {
+    let project = &app.agent.context.project_dir;
+    let mut items = Vec::new();
+    if let Ok(path) = memory::user_instructions_path() {
+        items.push(memory_item(&path, "your instructions, for every project"));
+    }
+    items.push(memory_item(
+        &project.join("AGENTS.md"),
+        "the project's shared instructions",
+    ));
+    items.push(memory_item(
+        &project.join(memory::LOCAL_INSTRUCTIONS),
+        "your instructions for this project, not committed",
+    ));
+    for path in memory::files(project).unwrap_or_default() {
+        items.push(memory_item(
+            &path,
+            "what Prodip remembered for this project",
+        ));
+    }
+    ui.window = Some(Window::Picker(
+        Picker::single("Edit instructions or memory", items),
+        Purpose::Memory,
+    ));
+}
+
+fn memory_item(path: &Path, detail: &str) -> PickerItem {
+    PickerItem {
+        key: path.display().to_string(),
+        label: path.display().to_string(),
+        detail: detail.to_string(),
     }
 }
 
-fn custom_command(app: &App, ui: &mut Ui, name: &str, arguments: &str) -> io::Result<Next> {
-    let Some(command) = app.commands.iter().find(|command| command.name == name) else {
-        ui.print(&[transcript::notice(&format!(
-            "unknown command /{name}; /help lists them"
-        ))])?;
-        return Ok(Next::Wait);
+/// Opens the file in the user's editor in a new terminal window, so this
+/// window keeps running.
+fn open_in_editor(ui: &mut Ui, path: &Path) {
+    let editor = std::env::var("VISUAL")
+        .or_else(|_| std::env::var("EDITOR"))
+        .unwrap_or_else(|_| "vi".to_string());
+    let terminal = if std::env::var_os("KITTY_WINDOW_ID").is_some() {
+        "kitty".to_string()
+    } else {
+        std::env::var("TERMINAL").unwrap_or_else(|_| "xterm".to_string())
     };
-    let text = command.expand(arguments);
-    ui.print(&transcript::user_message(&format!("/{name} {arguments}")))?;
-    Ok(Next::Send(Message::user(text)))
+    let started = Process::new(&terminal)
+        .arg("-e")
+        .arg(&editor)
+        .arg(path)
+        .spawn();
+    match started {
+        Ok(mut child) => {
+            // Reaped on its own thread so the editor's window can stay open.
+            std::thread::spawn(move || child.wait());
+            ui.flash(&format!(
+                "Opened {} in {editor}; the next session reads it",
+                path.display()
+            ));
+        }
+        Err(error) => ui
+            .transcript
+            .push(Item::Error(format!("could not start {terminal}: {error}"))),
+    }
+}
+
+/// `5m ago`, `3h ago`, `2d ago`.
+fn age(modified: SystemTime) -> String {
+    let seconds = SystemTime::now()
+        .duration_since(modified)
+        .map_or(0, |elapsed| elapsed.as_secs());
+    match seconds {
+        0..60 => "just now".to_string(),
+        60..3600 => format!("{}m ago", seconds / 60),
+        3600..86_400 => format!("{}h ago", seconds / 3600),
+        _ => format!("{}d ago", seconds / 86_400),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn ages_read_like_a_person_would_say_them() {
+        let now = SystemTime::now();
+        assert_eq!(age(now), "just now");
+        assert_eq!(age(now - Duration::from_hours(2)), "2h ago");
+    }
 }

@@ -1,0 +1,240 @@
+//! The full window as a grid of cells. Each frame is drawn into a fresh grid;
+//! only the rows that changed since the last frame are written, inside one
+//! synchronized update, so the screen does not flicker.
+
+use std::io::{self, Write};
+
+use crossterm::cursor::{Hide, MoveTo, Show};
+use crossterm::queue;
+use crossterm::style::{
+    Attribute, Print, ResetColor, SetAttribute, SetAttributes, SetBackgroundColor,
+    SetForegroundColor,
+};
+use crossterm::terminal::{BeginSynchronizedUpdate, EndSynchronizedUpdate};
+
+use super::picture;
+use super::text::{Line, PicturePlace, Style, char_width};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Cell {
+    /// One character, or empty for the second column of a wide one.
+    text: String,
+    style: Style,
+}
+
+impl Default for Cell {
+    fn default() -> Self {
+        Self {
+            text: " ".to_string(),
+            style: Style::default(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Frame {
+    width: u16,
+    height: u16,
+    cells: Vec<Cell>,
+    /// Pictures to place after the text, with their screen row.
+    pictures: Vec<(u16, PicturePlace)>,
+}
+
+impl Frame {
+    pub fn new(width: u16, height: u16) -> Self {
+        Self {
+            width,
+            height,
+            cells: vec![Cell::default(); usize::from(width) * usize::from(height)],
+            pictures: Vec::new(),
+        }
+    }
+
+    /// Draws a line at `row` from `column`, cut at the right edge.
+    pub fn draw(&mut self, row: u16, column: u16, line: &Line) {
+        if row >= self.height {
+            return;
+        }
+        let mut x = usize::from(column);
+        for span in &line.spans {
+            for character in span.text.chars() {
+                x += self.draw_char((row, x), character, span.style);
+            }
+        }
+        if let Some(background) = line.fill {
+            let blank = Cell {
+                text: " ".to_string(),
+                style: Style::default().on(background),
+            };
+            for fill_x in x..usize::from(self.width) {
+                self.set(row, fill_x, blank.clone());
+            }
+        }
+        if let Some(place) = line.picture {
+            self.pictures.push((row, place));
+        }
+    }
+
+    /// Changes the style of the cells from `start` to `end` (row, column),
+    /// both included, in reading order; used to show a selection.
+    pub fn highlight(&mut self, start: (u16, u16), end: (u16, u16)) {
+        for index in self.index(start)..=self.index(end).min(self.cells.len() - 1) {
+            self.cells[index].style.attributes.set(Attribute::Reverse);
+        }
+    }
+
+    /// The text from `start` to `end` in reading order, rows joined with
+    /// new lines and trailing spaces dropped.
+    pub fn text_between(&self, start: (u16, u16), end: (u16, u16)) -> String {
+        let mut rows = Vec::new();
+        for row in start.0..=end.0.min(self.height.saturating_sub(1)) {
+            let first = if row == start.0 { start.1 } else { 0 };
+            let last = if row == end.0 { end.1 } else { self.width - 1 };
+            let text: String = (first..=last.min(self.width - 1))
+                .map(|column| self.cells[self.index((row, column))].text.as_str())
+                .collect();
+            rows.push(text.trim_end().to_string());
+        }
+        rows.join("\n")
+    }
+
+    fn index(&self, (row, column): (u16, u16)) -> usize {
+        usize::from(row) * usize::from(self.width) + usize::from(column)
+    }
+
+    /// Draws one character and returns the columns it took: none when it
+    /// is a combining mark or does not fit.
+    fn draw_char(&mut self, (row, x): (u16, usize), character: char, style: Style) -> usize {
+        let columns = char_width(character);
+        if columns == 0 || x + columns > usize::from(self.width) {
+            return 0;
+        }
+        self.set(
+            row,
+            x,
+            Cell {
+                text: character.to_string(),
+                style,
+            },
+        );
+        if columns == 2 {
+            // The second column of a wide character is drawn by the first.
+            self.set(
+                row,
+                x + 1,
+                Cell {
+                    text: String::new(),
+                    style,
+                },
+            );
+        }
+        columns
+    }
+
+    fn set(&mut self, row: u16, x: usize, cell: Cell) {
+        let index = usize::from(row) * usize::from(self.width) + x;
+        self.cells[index] = cell;
+    }
+
+    fn row(&self, row: u16) -> &[Cell] {
+        let start = usize::from(row) * usize::from(self.width);
+        &self.cells[start..start + usize::from(self.width)]
+    }
+}
+
+/// Writes frames to the terminal, remembering the last one.
+#[derive(Default)]
+pub struct Screen {
+    previous: Option<Frame>,
+}
+
+impl Screen {
+    pub fn last(&self) -> Option<&Frame> {
+        self.previous.as_ref()
+    }
+
+    /// Forgets the last frame so the next one is written whole, as after a
+    /// resize.
+    pub fn invalidate(&mut self) {
+        self.previous = None;
+    }
+
+    pub fn show(&mut self, frame: Frame, cursor: Option<(u16, u16)>) -> io::Result<()> {
+        let mut out = io::stdout().lock();
+        queue!(out, BeginSynchronizedUpdate, Hide)?;
+        let same_size = self.previous.as_ref().is_some_and(|previous| {
+            previous.width == frame.width && previous.height == frame.height
+        });
+        for row in 0..frame.height {
+            let unchanged = same_size
+                && self
+                    .previous
+                    .as_ref()
+                    .is_some_and(|previous| previous.row(row) == frame.row(row));
+            if !unchanged {
+                write_row(&mut out, &frame, row)?;
+            }
+        }
+        let pictures_moved = self
+            .previous
+            .as_ref()
+            .is_none_or(|previous| previous.pictures != frame.pictures);
+        if pictures_moved {
+            picture::place_all(&mut out, &frame.pictures)?;
+        }
+        if let Some((row, column)) = cursor {
+            queue!(out, MoveTo(column, row), Show)?;
+        }
+        queue!(out, EndSynchronizedUpdate)?;
+        out.flush()?;
+        self.previous = Some(frame);
+        Ok(())
+    }
+}
+
+fn write_row(out: &mut impl Write, frame: &Frame, row: u16) -> io::Result<()> {
+    queue!(out, MoveTo(0, row))?;
+    let mut current = None;
+    for cell in frame.row(row) {
+        if cell.text.is_empty() {
+            continue;
+        }
+        if current != Some(cell.style) {
+            apply_style(out, cell.style)?;
+            current = Some(cell.style);
+        }
+        queue!(out, Print(&cell.text))?;
+    }
+    queue!(out, SetAttribute(Attribute::Reset), ResetColor)
+}
+
+fn apply_style(out: &mut impl Write, style: Style) -> io::Result<()> {
+    queue!(out, SetAttribute(Attribute::Reset), ResetColor)?;
+    if let Some(color) = style.foreground {
+        queue!(out, SetForegroundColor(color))?;
+    }
+    if let Some(color) = style.background {
+        queue!(out, SetBackgroundColor(color))?;
+    }
+    queue!(out, SetAttributes(style.attributes))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wide_characters_take_two_cells_and_selection_reads_them_back() {
+        let mut frame = Frame::new(6, 2);
+        frame.draw(0, 0, &Line::plain("a你b"));
+        frame.draw(1, 0, &Line::plain("next"));
+        assert_eq!(frame.text_between((0, 0), (1, 1)), "a你b\nne");
+    }
+
+    #[test]
+    fn text_past_the_edge_is_cut() {
+        let mut frame = Frame::new(3, 1);
+        frame.draw(0, 0, &Line::plain("abcdef"));
+        assert_eq!(frame.text_between((0, 0), (0, 2)), "abc");
+    }
+}

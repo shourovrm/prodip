@@ -290,3 +290,49 @@ amendment does. It replaces the build-with-exa skill.
   English question in Chinese without it.
 - Line wrapping counts wide characters as two columns with a small table of
   our own; counting characters broke the redraw on Chinese text.
+
+## D-022 · 2026-12-19 · Full window, pickers, questions, memory, sessions
+
+- The interactive interface is a full window by default, as in Claude Code
+  and pi: the alternate screen, a cell grid drawn row by row (only changed
+  rows are written, inside a synchronized update), mouse reporting on. From
+  the bottom up: a three-line footer (folder and title; context share and
+  model; activity and money), the input box between two rules, then any open
+  window, permission question, suggestions and queued messages, and the
+  conversation filling the rest. The inline interface it replaces repeated
+  streamed lines once an answer grew taller than the screen.
+- The conversation is a list of items (prompt, answer, thinking, tool call
+  with its result or diff, notice, picture), each rendered for the width and
+  kept until it changes. Prompts sit on a tinted band; answers are Markdown
+  rendered in the core (`markdown.rs`); thinking is one dim line until
+  Ctrl+T; `edit` and `write` return a diff shown under the call. Wheel,
+  Page Up/Down and Ctrl+Home/End scroll; dragging selects and letting go
+  copies through `wl-copy` or `xclip`. Pictures use kitty's placements by id,
+  so they move with scrolling; other terminals show no pictures.
+- Suggestions while typing: commands after a leading `/`, the project's files
+  and folders after `@` (from `git ls-files`, or a walk without hidden
+  folders and build output). Tab takes one.
+- One list type with search serves `/model` (the scoped models, or all when
+  none are pinned), `/scoped-models` (Space marks, Enter saves
+  `scoped_models`; Ctrl+P cycles them), `/resume` (this folder's sessions
+  with title, age and message count) and `/memory`. The model list comes from
+  `OpenRouter` and is cached for a day.
+- `ask_user`: the model asks one or more questions with options; the window
+  shows them one at a time with a row for an answer of one's own. A headless
+  run answers none.
+- Instructions at three levels: `~/.config/prodip/AGENTS.md`, the project's
+  `AGENTS.md`, and the personal `AGENTS.local.md`. Memory per project lives
+  in the data folder; only its index, capped at 2,000 characters, is in the
+  prompt, and the model reads a note when it needs it. `#note` adds one.
+  `/memory` opens a file in `$VISUAL`/`$EDITOR` in a new terminal window.
+- Sessions get a title from the background model (default
+  `qwen/qwen4-35b-a3b`, chosen in `/config`) after the first answer; the
+  title shows in the footer and the terminal's title. New commands: `/copy`,
+  `/cost`, `/context`, `/permissions` (with the built-in read-only commands
+  that need no question), `/init`, `/doctor`, `/clear`, `/export`, `/skills`,
+  `/mcp`, `/title`, `/fork`, `/shortcuts`.
+- The terminal is restored with what was learnt at start: asking again whether
+  kitty's key reporting is on made quitting wait about two seconds for a
+  reply the key reader had taken.
+- Remote MCP servers run through a stdio bridge (`mcp-remote`); see
+  architecture.md. No HTTP transport of our own.

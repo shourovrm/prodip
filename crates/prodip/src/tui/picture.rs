@@ -1,51 +1,40 @@
-//! Showing pictures inside the terminal. Kitty, Ghostty and `WezTerm` speak the
-//! kitty graphics protocol; iTerm2 has its own. Other terminals get nothing
-//! from here and the caller prints the file path instead.
+//! Pictures inside the full window, with the kitty graphics protocol (kitty,
+//! Ghostty, `WezTerm`). A picture is sent once with an id; each frame then
+//! only places it at its row, so scrolling moves it. Other terminals get the
+//! file path instead.
 
 use std::env;
 use std::fmt::Write as _;
+use std::io::{self, Write};
 use std::path::Path;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
+use crossterm::cursor::MoveTo;
+use crossterm::queue;
+use crossterm::style::Print;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Protocol {
-    Kitty,
-    Iterm,
-}
+use prodip_core::message::Part;
+use prodip_core::tool::ToolOutput;
 
-/// The protocol this terminal understands, judged from its environment.
-pub fn detect() -> Option<Protocol> {
+use super::text::PicturePlace;
+
+/// Whether this terminal speaks the kitty graphics protocol, judged from its
+/// environment.
+pub fn supported() -> bool {
     let term = env::var("TERM").unwrap_or_default();
     let program = env::var("TERM_PROGRAM").unwrap_or_default();
-    if term == "xterm-kitty"
+    term == "xterm-kitty"
         || env::var_os("KITTY_WINDOW_ID").is_some()
         || program == "ghostty"
         || program == "WezTerm"
-    {
-        return Some(Protocol::Kitty);
-    }
-    if program == "iTerm.app" {
-        return Some(Protocol::Iterm);
-    }
-    None
 }
 
-/// The escape sequence that shows a PNG, at most `columns` wide.
-pub fn png_sequence(protocol: Protocol, png: &[u8], columns: u16) -> String {
+/// Sends a PNG to the terminal under `id` without showing it. Kitty takes
+/// the base64 data in chunks of at most 4096 bytes; `m=1` says more follow,
+/// `q=2` asks for no replies.
+pub fn transmit(id: u32, png: &[u8]) -> io::Result<()> {
     let data = STANDARD.encode(png);
-    match protocol {
-        Protocol::Kitty => kitty_sequence(&data, columns),
-        Protocol::Iterm => {
-            format!("\x1b]1337;File=inline=1;width={columns};preserveAspectRatio=1:{data}\x07")
-        }
-    }
-}
-
-/// Kitty takes the base64 data in chunks of at most 4096 bytes; `m=1` says
-/// more chunks follow. `f=100` is PNG, `a=T` transmits and shows at once.
-fn kitty_sequence(data: &str, columns: u16) -> String {
     let chunks: Vec<&[u8]> = data.as_bytes().chunks(4096).collect();
     let mut sequence = String::new();
     for (index, chunk) in chunks.iter().enumerate() {
@@ -54,31 +43,71 @@ fn kitty_sequence(data: &str, columns: u16) -> String {
         if index == 0 {
             let _ = write!(
                 sequence,
-                "\x1b_Ga=T,f=100,c={columns},m={more};{chunk}\x1b\\"
+                "\x1b_Ga=t,f=100,i={id},q=2,m={more};{chunk}\x1b\\"
             );
         } else {
             let _ = write!(sequence, "\x1b_Gm={more};{chunk}\x1b\\");
         }
     }
-    sequence
+    let mut out = io::stdout().lock();
+    out.write_all(sequence.as_bytes())?;
+    out.flush()
 }
 
-/// Reads a picture file and converts it to PNG, which both protocols accept.
-///
-/// # Errors
-/// Fails when the file cannot be read or is not a picture.
-pub fn file_as_png(path: &Path) -> Result<Vec<u8>, String> {
-    let bytes = std::fs::read(path).map_err(|error| format!("{}: {error}", path.display()))?;
-    if bytes.starts_with(b"\x89PNG") {
-        return Ok(bytes);
+/// Removes every placed picture and places these at their rows. `C=1`
+/// keeps the cursor where it is.
+pub fn place_all(out: &mut impl Write, pictures: &[(u16, PicturePlace)]) -> io::Result<()> {
+    queue!(out, Print("\x1b_Ga=d,d=a,q=2\x1b\\"))?;
+    for (row, place) in pictures {
+        let sequence = format!(
+            "\x1b_Ga=p,i={},c={},r={},q=2,C=1\x1b\\",
+            place.id, place.columns, place.rows
+        );
+        queue!(out, MoveTo(0, *row), Print(sequence))?;
     }
+    Ok(())
+}
+
+/// The rows a picture of `width` by `height` pixels takes at `columns`
+/// wide, taking a cell as twice as tall as it is wide.
+pub fn rows_for(width: u32, height: u32, columns: u16) -> u16 {
+    if width == 0 {
+        return 1;
+    }
+    let rows = u64::from(height) * u64::from(columns) / (u64::from(width) * 2);
+    u16::try_from(rows.max(1)).unwrap_or(u16::MAX)
+}
+
+/// A picture as PNG with its width and height in pixels, converted when
+/// it is another format.
+pub fn as_png(bytes: &[u8]) -> Result<(Vec<u8>, u32, u32), String> {
     let picture =
-        image::load_from_memory(&bytes).map_err(|error| format!("{}: {error}", path.display()))?;
+        image::load_from_memory(bytes).map_err(|error| format!("reading a picture: {error}"))?;
+    let (width, height) = (picture.width(), picture.height());
+    if bytes.starts_with(b"\x89PNG") {
+        return Ok((bytes.to_vec(), width, height));
+    }
     let mut png = std::io::Cursor::new(Vec::new());
     picture
         .write_to(&mut png, image::ImageFormat::Png)
-        .map_err(|error| format!("converting {}: {error}", path.display()))?;
-    Ok(png.into_inner())
+        .map_err(|error| format!("converting a picture to PNG: {error}"))?;
+    Ok((png.into_inner(), width, height))
+}
+
+/// The picture a tool result holds: an image for the model, or else the
+/// first absolute path in its text that names an existing picture file.
+pub fn bytes_in(output: &ToolOutput) -> Option<Vec<u8>> {
+    if let Some(Part::Image { data, .. }) = output.images.first() {
+        return STANDARD.decode(data).ok();
+    }
+    let path = output
+        .text
+        .split_whitespace()
+        .map(|word| Path::new(word.trim_end_matches(['.', ','])))
+        .find(|path| {
+            path.is_absolute() && prodip_core::images::is_image_path(path) && path.exists()
+        })?;
+    std::fs::read(path).ok()
 }
 
 #[cfg(test)]
@@ -86,11 +115,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn kitty_data_is_sent_in_chunks() {
-        let data = "A".repeat(5000);
-        let sequence = kitty_sequence(&data, 40);
-        assert!(sequence.starts_with("\x1b_Ga=T,f=100,c=40,m=1;"));
-        assert!(sequence.contains("\x1b_Gm=0;"));
-        assert_eq!(sequence.matches("\x1b_G").count(), 2);
+    fn a_picture_keeps_its_shape_in_cells() {
+        assert_eq!(rows_for(800, 400, 40), 10);
+        assert_eq!(rows_for(0, 400, 40), 1);
     }
 }

@@ -1,5 +1,6 @@
-//! What a key press means. Bindings follow Claude Code: Enter sends, Esc
-//! stops a run, Shift+Tab cycles the permission mode.
+//! What a key press means. Bindings follow Claude Code and pi: Enter sends,
+//! Esc stops a run, Shift+Tab cycles the permission mode, Ctrl+P the models.
+//! The `/shortcuts` window lists them; keep it in step with this file.
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
@@ -27,6 +28,19 @@ pub enum Action {
     Interrupt,
     /// Ctrl+D on an empty input.
     Quit,
+    /// Tab: take the highlighted suggestion.
+    Complete,
+    PageUp,
+    PageDown,
+    /// Ctrl+Home and Ctrl+End: the top and the bottom of the conversation.
+    ScrollTop,
+    ScrollBottom,
+    /// Ctrl+P: the next of the scoped models.
+    CycleModel,
+    /// Ctrl+T: show or hide the model's thinking.
+    ToggleThinking,
+    /// Ctrl+L: draw the whole window again.
+    Redraw,
     Nothing,
 }
 
@@ -43,6 +57,9 @@ pub fn action(key: KeyEvent) -> Action {
         KeyCode::Char(character) => Action::Insert(character),
         KeyCode::BackTab => Action::CycleMode,
         KeyCode::Tab if key.modifiers.contains(KeyModifiers::SHIFT) => Action::CycleMode,
+        KeyCode::Tab => Action::Complete,
+        KeyCode::PageUp => Action::PageUp,
+        KeyCode::PageDown => Action::PageDown,
         KeyCode::Backspace => Action::Backspace,
         KeyCode::Delete => Action::Delete,
         KeyCode::Left => Action::Left,
@@ -65,6 +82,11 @@ fn control_action(code: KeyCode) -> Action {
         KeyCode::Char('d') => Action::Quit,
         KeyCode::Char('a') => Action::Home,
         KeyCode::Char('e') => Action::End,
+        KeyCode::Char('p') => Action::CycleModel,
+        KeyCode::Char('t') => Action::ToggleThinking,
+        KeyCode::Char('l') => Action::Redraw,
+        KeyCode::Home => Action::ScrollTop,
+        KeyCode::End => Action::ScrollBottom,
         _ => Action::Nothing,
     }
 }

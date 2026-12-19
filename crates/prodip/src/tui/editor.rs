@@ -28,6 +28,12 @@ impl Editor {
         self.cursor += text.len();
     }
 
+    /// Replaces the text, with the cursor at its end; used by suggestions.
+    pub fn set_text(&mut self, text: &str) {
+        self.text = text.to_string();
+        self.cursor = self.text.len();
+    }
+
     pub fn attach_image(&mut self, image: Part) {
         self.images.push(image);
         self.insert(&format!("[image {}] ", self.images.len()));

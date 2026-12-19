@@ -75,10 +75,11 @@ async fn interactive(choice: SessionChoice) -> Result<()> {
             prompt_tokens: started.agent.estimated_prompt_tokens(),
         },
         width,
-        std::env::var_os("NO_COLOR").is_none(),
     );
-    banner.push(String::new());
-    banner.extend(started.notices);
+    banner.push(tui::text::Line::default());
+    for notice in &started.notices {
+        banner.push(tui::text::Line::plain(notice));
+    }
     let app = tui::App {
         agent: started.agent,
         events_sender: sender,
