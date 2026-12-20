@@ -32,6 +32,7 @@ pub mod reviewer;
 pub mod sandbox;
 pub mod session;
 pub mod sse;
+pub mod sudo;
 pub mod title;
 pub mod tool;
 pub mod tools;

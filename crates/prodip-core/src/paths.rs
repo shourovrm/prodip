@@ -21,6 +21,18 @@ pub fn data_dir() -> Result<PathBuf> {
     xdg_dir("XDG_DATA_HOME", ".local/share")
 }
 
+/// `$XDG_RUNTIME_DIR/prodip` for sockets and helper scripts that live only
+/// while the user is logged in, else `<data_dir>/run`.
+///
+/// # Errors
+/// Fails when neither `$XDG_RUNTIME_DIR`, `$XDG_DATA_HOME` nor `HOME` is set.
+pub fn runtime_dir() -> Result<PathBuf> {
+    if let Some(dir) = env::var_os("XDG_RUNTIME_DIR").filter(|dir| !dir.is_empty()) {
+        return Ok(PathBuf::from(dir).join("prodip"));
+    }
+    Ok(data_dir()?.join("run"))
+}
+
 fn xdg_dir(variable: &str, fallback_under_home: &str) -> Result<PathBuf> {
     if let Some(dir) = env::var_os(variable).filter(|dir| !dir.is_empty()) {
         return Ok(PathBuf::from(dir).join("prodip"));

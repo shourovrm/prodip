@@ -85,6 +85,12 @@ pub(crate) fn cut_to_limit(text: String, limit: usize, how_to_read_on: &str) -> 
     )
 }
 
+/// One shell word: the text in single quotes, with each `'` closed, escaped
+/// and reopened.
+pub(crate) fn shell_quote(text: &str) -> String {
+    format!("'{}'", text.replace('\'', r"'\''"))
+}
+
 /// A required string argument, or an error message for the model.
 pub(crate) fn required_str<'a>(arguments: &'a Value, name: &str) -> Result<&'a str, String> {
     arguments

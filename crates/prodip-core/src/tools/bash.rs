@@ -7,8 +7,8 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use super::{cut_to_limit, required_str};
-use crate::sandbox;
 use crate::tool::{BoxFuture, Effect, Request, Tool, ToolContext, ToolOutput};
+use crate::{sandbox, sudo};
 
 pub struct Bash {
     pub output_limit: usize,
@@ -72,8 +72,12 @@ impl Tool for Bash {
 }
 
 async fn run_command(command: &str, context: &ToolContext, timeout: Duration) -> ToolOutput {
-    let mut process = match sandbox::shell_command(&context.sandbox, &context.project_dir, command)
-    {
+    let process = if sudo::uses_sudo(command) {
+        sudo::elevated_command(command, &context.project_dir)
+    } else {
+        sandbox::shell_command(&context.sandbox, &context.project_dir, command)
+    };
+    let mut process = match process {
         Ok(process) => process,
         Err(error) => return ToolOutput::error(error.to_string()),
     };

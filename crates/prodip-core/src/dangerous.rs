@@ -56,7 +56,7 @@ fn is_dangerous_command(command: &str, project_dir: &Path) -> bool {
 /// The words of one command without quotes, starting at the program that
 /// really runs, named without its folder: `FOO=1 env /bin/rm -r x` gives
 /// `rm -r x`.
-fn program_and_arguments(segment: &str) -> Vec<&str> {
+pub(crate) fn program_and_arguments(segment: &str) -> Vec<&str> {
     let mut words: Vec<&str> = segment
         .split_whitespace()
         .map(|word| word.trim_matches(['"', '\'']))

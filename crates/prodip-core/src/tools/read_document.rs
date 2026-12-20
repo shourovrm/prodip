@@ -10,7 +10,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 
-use super::{cut_to_limit, path_argument};
+use super::{cut_to_limit, path_argument, shell_quote};
 use crate::sandbox;
 use crate::tool::{BoxFuture, Effect, Request, Tool, ToolContext, ToolOutput};
 
@@ -121,12 +121,6 @@ async fn convert(command: &str, context: &ToolContext) -> Result<String, String>
         return Err(format!("`{command}` failed: {}", said.trim()));
     }
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
-}
-
-/// One shell word: the text in single quotes, with each `'` closed, escaped
-/// and reopened.
-fn shell_quote(text: &str) -> String {
-    format!("'{}'", text.replace('\'', r"'\''"))
 }
 
 #[cfg(test)]
