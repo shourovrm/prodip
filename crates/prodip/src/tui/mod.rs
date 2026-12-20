@@ -16,6 +16,7 @@ mod question;
 mod reports;
 mod settings;
 mod slash;
+mod status_bar;
 mod terminal;
 pub mod text;
 mod transcript;
@@ -74,6 +75,7 @@ pub async fn run(mut app: App) -> io::Result<()> {
     let folder = crate::home_relative(&app.agent.context.project_dir);
     let mut ui = Ui::new(size, &app.agent.config, app.agent.model.clone(), folder);
     ui.prompt_tokens = app.agent.estimated_prompt_tokens();
+    ui.branch = status_bar::git_branch(&app.agent.context.project_dir);
     ui.transcript.push(Item::Lines(app.banner.clone()));
     turn::show_history(&mut ui, &app.agent.messages);
     let mut terminal_events = spawn_terminal_reader();
@@ -102,6 +104,7 @@ pub async fn run(mut app: App) -> io::Result<()> {
             || app.agent.config.provider != provider_before
         {
             refresh_in_background(&app.agent, &background_sender);
+            ui.branch = status_bar::git_branch(&app.agent.context.project_dir);
         }
     }
     Ok(())

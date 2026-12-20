@@ -1,5 +1,5 @@
 //! The window's layout, from the bottom up as in pi and Claude Code: a
-//! footer (folder, context, model, account), the input box between two rules,
+//! footer (see `status_bar`), the input box between two rules,
 //! then any open window, question or suggestion list, and the conversation
 //! filling the rest, scrolled with the wheel or Page Up and Page Down.
 
@@ -7,7 +7,7 @@ use std::io;
 use std::time::Instant;
 
 use prodip_core::account::Account;
-use prodip_core::config::{Config, Mode, StatusItem};
+use prodip_core::config::{Config, Mode};
 use prodip_core::message::Part;
 use prodip_core::permissions::Suggestion;
 use prodip_core::providers::Provider;
@@ -28,7 +28,6 @@ use super::transcript::Transcript;
 use prodip_core::agent::Approval;
 
 const INPUT_PROMPT: &str = "› ";
-const SPINNER: [char; 4] = ['◐', '◓', '◑', '◒'];
 const MAX_INPUT_ROWS: usize = 8;
 /// A window takes at most this share of the screen's height, in tenths.
 const WINDOW_TENTHS: usize = 6;
@@ -86,6 +85,8 @@ pub struct Ui {
     pub model: String,
     pub folder: String,
     pub title: Option<String>,
+    /// The project's git branch, for the status bar.
+    pub branch: Option<String>,
     pub prompt_tokens: u64,
     /// True until the first answer reports the real prompt size.
     pub tokens_estimated: bool,
@@ -124,6 +125,7 @@ impl Ui {
             model,
             folder,
             title: None,
+            branch: None,
             prompt_tokens: 0,
             tokens_estimated: true,
             total_cost: 0.0,
@@ -293,104 +295,6 @@ impl Ui {
         lines.push(rule(columns, BORDER));
         (lines, (1 + cursor_row - first, to_u16(cursor_column)))
     }
-
-    /// Three lines, as in pi: the folder and title; the context and model;
-    /// the account, the session cost and what is running.
-    fn footer(&self, columns: usize) -> Vec<Line> {
-        let shows = |item: StatusItem| self.config.statusline.show.contains(&item);
-        let title = self.title.clone().unwrap_or_default();
-        let first = spread(&self.folder, &title, columns, Style::color(DIM));
-        let context = if shows(StatusItem::Context) {
-            self.context_text()
-        } else {
-            String::new()
-        };
-        let second = spread(&context, &self.model_text(), columns, Style::color(DIM));
-        vec![first, second, self.activity_line(columns)]
-    }
-
-    /// `(provider) model · mode`, as far as the footer shows them.
-    fn model_text(&self) -> String {
-        let shows = |item: StatusItem| self.config.statusline.show.contains(&item);
-        let mut parts = Vec::new();
-        if shows(StatusItem::Model) {
-            parts.push(format!("({}) {}", self.config.provider, self.model));
-        }
-        if shows(StatusItem::Mode) {
-            parts.push(mode_name(self.mode).to_string());
-        }
-        parts.join(" · ")
-    }
-
-    fn activity_line(&self, columns: usize) -> Line {
-        let mut parts = Vec::new();
-        if let Some(since) = self.working_since {
-            let frame = SPINNER
-                [usize::try_from(since.elapsed().as_millis() / 150).unwrap_or(0) % SPINNER.len()];
-            parts.push(format!(
-                "{frame} working {}s · Esc stops · Ctrl+Enter sends now",
-                since.elapsed().as_secs()
-            ));
-        }
-        if let Some((text, at)) = &self.flash
-            && at.elapsed().as_secs() < 3
-        {
-            parts.push(text.clone());
-        }
-        let mut money = Vec::new();
-        for item in &self.config.statusline.show {
-            money.extend(self.money_item(*item));
-        }
-        spread(
-            &parts.join(" · "),
-            &money.join(" · "),
-            columns,
-            Style::color(DIM),
-        )
-    }
-
-    fn money_item(&self, item: StatusItem) -> Option<String> {
-        match item {
-            StatusItem::Cost => Some(format!("${:.4} session", self.total_cost)),
-            StatusItem::Balance => self
-                .account
-                .map(|account| format!("${:.2} left", account.balance)),
-            StatusItem::Today => self
-                .account
-                .map(|account| format!("${:.2} today", account.today)),
-            StatusItem::Month => self
-                .account
-                .map(|account| format!("${:.2} this month", account.month)),
-            StatusItem::KeyLimit => self
-                .account
-                .and_then(|account| account.key_limit_left)
-                .map(|left| format!("${left:.2} key limit left")),
-            StatusItem::Model | StatusItem::Mode | StatusItem::Context => None,
-        }
-    }
-
-    /// `12.5%/262k (auto 50%)` as in pi, or the token count while the
-    /// window is unknown. `~` marks an estimate made before the first answer.
-    fn context_text(&self) -> String {
-        let estimate = if self.tokens_estimated { "~" } else { "" };
-        let auto = if self.config.compact.auto {
-            format!(" (auto {}%)", self.config.compact.at_percent)
-        } else {
-            String::new()
-        };
-        match self.context_window.filter(|window| *window > 0) {
-            Some(window) => {
-                let tenths = self.prompt_tokens * 1000 / window;
-                format!(
-                    "{estimate}{}.{}%/{}k{auto}",
-                    tenths / 10,
-                    tenths % 10,
-                    window / 1000
-                )
-            }
-            None => format!("{estimate}{} tokens{auto}", self.prompt_tokens),
-        }
-    }
 }
 
 fn window_lines(window: &Window, config: &Config, room: usize, columns: usize) -> Vec<Line> {
@@ -524,7 +428,7 @@ fn rule(columns: usize, color: crossterm::style::Color) -> Line {
 }
 
 /// `left` at the left edge and `right` at the right edge of one row.
-fn spread(left: &str, right: &str, columns: usize, style: Style) -> Line {
+pub(super) fn spread(left: &str, right: &str, columns: usize, style: Style) -> Line {
     let right = truncate(right, columns / 2);
     let left = truncate(left, columns.saturating_sub(display_width(&right) + 1));
     let gap = columns.saturating_sub(display_width(&left) + display_width(&right));
