@@ -14,7 +14,7 @@ use std::sync::Arc;
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
-use crate::agent::{Agent, Event, Events, Outcome};
+use crate::agent::{Agent, Event, Events, Inbox, Outcome};
 use crate::client::Client;
 use crate::config::Config;
 use crate::message::{Message, Usage};
@@ -164,6 +164,7 @@ impl Delegate {
             routed_providers: BTreeMap::new(),
             checkpoints: None,
             turn_checkpoint: None,
+            inbox: Inbox::default(),
         }
     }
 }

@@ -25,6 +25,8 @@ pub mod memory;
 pub mod message;
 pub mod models;
 pub mod paths;
+#[cfg(unix)]
+pub mod peers;
 pub mod permissions;
 pub mod plugins;
 pub mod prompt;

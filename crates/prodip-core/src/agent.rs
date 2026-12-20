@@ -5,7 +5,7 @@
 
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::SystemTime;
 
 use serde_json::{Value, json};
@@ -58,6 +58,11 @@ pub enum Event {
     },
     /// The session got a title.
     Title(String),
+    /// A message from another session entered the conversation.
+    PeerMessage {
+        from: String,
+        text: String,
+    },
     /// A subagent began a task.
     SubagentStarted {
         id: String,
@@ -99,6 +104,18 @@ pub enum Approval {
 
 pub type Events = mpsc::UnboundedSender<Event>;
 
+/// A message from another running session, waiting to enter the
+/// conversation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PeerMessage {
+    pub from: String,
+    pub text: String,
+}
+
+/// Messages the screen received from other sessions. The agent adds them to
+/// the conversation before its next model call.
+pub type Inbox = Arc<Mutex<Vec<PeerMessage>>>;
+
 pub struct Agent {
     pub client: Client,
     pub config: Arc<Config>,
@@ -129,6 +146,7 @@ pub struct Agent {
     pub checkpoints: Option<Checkpoints>,
     /// The checkpoint taken in the current turn, if it changed anything yet.
     pub turn_checkpoint: Option<String>,
+    pub inbox: Inbox,
 }
 
 /// How a run ended.
@@ -423,6 +441,7 @@ impl Agent {
     }
 
     async fn ask_model(&mut self, events: &Events) -> Result<Message> {
+        self.read_inbox(events)?;
         let mut conversation = vec![Message::system(&self.system_prompt)];
         conversation.extend(self.messages.iter().cloned());
         let options = self
@@ -455,6 +474,21 @@ impl Agent {
         let model = self.model.clone();
         self.add_usage(&model, answer.usage)?;
         Ok(answer.message)
+    }
+
+    /// Adds the messages from other sessions to the conversation. They are
+    /// text the user did not write, so sending data away asks from now on.
+    fn read_inbox(&mut self, events: &Events) -> Result<()> {
+        let messages =
+            std::mem::take(&mut *self.inbox.lock().unwrap_or_else(PoisonError::into_inner));
+        for PeerMessage { from, text } in messages {
+            self.grants.mark_outside_content();
+            self.record(Message::user(format!(
+                "(A message from the Prodip session \"{from}\", not from the user: {text})"
+            )))?;
+            events.send(Event::PeerMessage { from, text }).ok();
+        }
+        Ok(())
     }
 
     /// Sticks to the upstream provider of the model's first answer. Chosen
@@ -805,6 +839,7 @@ mod tests {
             routed_providers: BTreeMap::new(),
             checkpoints: None,
             turn_checkpoint: None,
+            inbox: Inbox::default(),
         }
     }
 
@@ -1060,6 +1095,32 @@ mod tests {
         assert_eq!(log.trim(), "feat: add made.txt");
         std::fs::remove_dir_all(&project).unwrap();
         std::fs::remove_dir_all(&store).unwrap();
+    }
+
+    #[tokio::test]
+    async fn messages_from_other_sessions_enter_before_the_next_call() {
+        let project = temp_project("inbox");
+        let (url, seen) =
+            crate::test_server::serve_sequence_seen(vec![text_stream("Noted.")]).await;
+        let mut agent = agent_for(&url, &project);
+        agent.inbox.lock().unwrap().push(PeerMessage {
+            from: "Docs".into(),
+            text: "the API changed".into(),
+        });
+        let (sender, mut receiver) = mpsc::unbounded_channel();
+        agent.send(Message::user("go on"), &sender).await.unwrap();
+        assert!(seen.lock().unwrap()[0].contains("not from the user: the API changed"));
+        assert!(agent.inbox.lock().unwrap().is_empty());
+        drop(sender);
+        let mut heard = Vec::new();
+        while let Some(event) = receiver.recv().await {
+            heard.extend(match event {
+                Event::PeerMessage { from, .. } => Some(from),
+                _ => None,
+            });
+        }
+        assert_eq!(heard, ["Docs"]);
+        std::fs::remove_dir_all(&project).unwrap();
     }
 
     #[test]

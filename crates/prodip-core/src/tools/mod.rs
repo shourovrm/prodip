@@ -8,6 +8,8 @@ mod edit;
 mod propose_skill;
 mod read;
 mod read_document;
+#[cfg(unix)]
+mod send_message;
 mod web_fetch;
 pub mod web_search;
 mod write;
@@ -25,6 +27,8 @@ pub use edit::Edit;
 pub use propose_skill::ProposeSkill;
 pub use read::Read;
 pub use read_document::ReadDocument;
+#[cfg(unix)]
+pub use send_message::SendMessage;
 pub use web_fetch::WebFetch;
 pub use write::Write;
 
