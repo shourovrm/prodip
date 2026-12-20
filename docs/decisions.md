@@ -389,3 +389,44 @@ Changes D-002's "OpenRouter only for now".
   user's browser) and the API-key providers, whose addresses come from
   their documentation. The Responses client was tried through OpenRouter's
   copy of that API, with a tool call and its result.
+
+## D-025 · 2026-12-20 · Auto mode, checkpoints, subagent worktrees, peers
+
+- Auto is the new default permission mode: every call runs except the
+  dangerous ones (`dangerous.rs`) and those an ask rule names; deny rules
+  still deny. Dangerous means `rm -r` of the project itself or anything
+  outside it, `git push --force` (`-f`, `--force-with-lease`, `+branch`),
+  `git reset --hard`, `dd`, `mkfs*`, writes into `/etc`, a download and a
+  shell in one command, and `sudo`, `doas`, `pkexec`. Every chained or
+  nested command is checked. Dangerous calls ask in every mode but bypass,
+  whatever the allow rules say, so they offer no "don't ask again".
+  Shift+Tab: Auto → Default → AcceptEdits → Plan → Auto.
+- `permissions.reviewer` (off by default) asks a model about auto-mode
+  commands no rule classifies. Jev models go through OpenRouter's
+  decisions API with one yes/no question (safe when the probability is at
+  least 0.65, the use-jev skill's "sure" line); others get a one-word chat
+  prompt. Risky, an error or 5 s without an answer all ask the user.
+- Commands with `sudo` run outside bubblewrap, whose `no_new_privs` stops
+  sudo, with a desktop password dialog: a shell function turns `sudo` into
+  `sudo -A` with `SUDO_ASKPASS` (ksshaskpass, ssh-askpass, a zenity
+  wrapper), or into `pkexec`; macOS uses `osascript`, Windows
+  `Start-Process -Verb RunAs`. The macOS and Windows paths are not tried.
+- On OpenRouter the upstream provider of a model's first answer is asked
+  for first afterwards (`order`, `allow_fallbacks = true`, the routing
+  settings kept), so the prompt cache is hit. Chosen providers win.
+- Automatic compaction in the middle of a turn repeats the turn's request
+  after the summary with a note to go on; the turn's tool calls live only
+  in the summary.
+- Checkpoints: a hidden git store per project under
+  `<data_dir>/checkpoints/`, used through `GIT_DIR`/`GIT_WORK_TREE`, taken
+  before the first edit or command of a turn; `.gitignore` files apply by
+  themselves. Kept 30 days. `git.auto_commit` (off) commits the files a
+  turn changed with a message from the background model.
+- Subagents get an id; all their events reach the screen wrapped. Types
+  other than `explore` work in a git worktree on `agent/<type>-<id>` when
+  the project is a repository; merging applies their patch to the project
+  as uncommitted edits.
+- Sessions on Unix listen on `$XDG_RUNTIME_DIR/prodip/<pid>.sock` for
+  status, tail, message, answer and stop requests, one JSON line each.
+  Messages from other sessions enter the conversation marked as not from
+  the user, and count as outside content.
