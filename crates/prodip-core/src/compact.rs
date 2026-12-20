@@ -99,6 +99,7 @@ pub async fn summarize(
         tools: &[],
         options: &ModelOptions::default(),
         routing,
+        sticky_provider: None,
     };
     let answer = client.chat(&request, |_| {}).await?;
     let text = answer.message.text();

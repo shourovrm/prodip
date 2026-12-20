@@ -88,6 +88,10 @@ pub struct Agent {
     /// Usage summed per model over chat calls, compactions and titles, for
     /// `/cost`. A subagent's usage stays in the subagent.
     pub usage_by_model: BTreeMap<String, Usage>,
+    /// Model id to the `OpenRouter` upstream provider that served its first
+    /// answer this session; later calls ask for it first, so its prompt
+    /// cache keeps working. See `routed_provider`.
+    pub routed_providers: BTreeMap<String, String>,
 }
 
 /// How a run ended.
@@ -253,6 +257,14 @@ impl Agent {
         Ok(())
     }
 
+    /// The upstream provider this session sticks to for the current model,
+    /// for the status bar; `None` before its first answer, with chosen
+    /// providers and off `OpenRouter`.
+    #[must_use]
+    pub fn routed_provider(&self) -> Option<&str> {
+        self.routed_providers.get(&self.model).map(String::as_str)
+    }
+
     /// The system prompt and tool schemas, roughly counted.
     #[must_use]
     pub fn estimated_prompt_tokens(&self) -> u64 {
@@ -307,6 +319,7 @@ impl Agent {
             tools: &self.tools,
             options: &options,
             routing: &self.config.openrouter,
+            sticky_provider: self.routed_provider(),
         };
         let answer = self
             .client
@@ -319,10 +332,22 @@ impl Agent {
             })
             .await?;
         events.send(Event::Usage(answer.usage)).ok();
+        self.remember_route(answer.provider, &options);
         self.last_prompt_tokens = answer.usage.prompt_tokens;
         let model = self.model.clone();
         self.add_usage(&model, answer.usage)?;
         Ok(answer.message)
+    }
+
+    /// Sticks to the upstream provider of the model's first answer. Chosen
+    /// providers already pin the route; other services do not route.
+    fn remember_route(&mut self, provider: Option<String>, options: &ModelOptions) {
+        let Some(provider) = provider else { return };
+        if options.providers.is_empty() && self.client.is_openrouter() {
+            self.routed_providers
+                .entry(self.model.clone())
+                .or_insert(provider);
+        }
     }
 
     /// Runs each call in order. Every call gets a result message, even after a
@@ -658,6 +683,7 @@ mod tests {
             context_window: None,
             last_prompt_tokens: 0,
             usage_by_model: BTreeMap::new(),
+            routed_providers: BTreeMap::new(),
         }
     }
 
@@ -797,6 +823,46 @@ mod tests {
             notices.iter().any(|notice| notice.contains("risky")),
             "{notices:?}"
         );
+    }
+
+    /// The request bodies of two messages to a server whose answers come
+    /// from `DeepInfra`, with `config`.
+    async fn two_turn_bodies(config: Config) -> (Vec<String>, Option<String>) {
+        let fragment =
+            json!({ "provider": "DeepInfra", "choices": [{ "delta": { "content": "ok" } }] });
+        let stream = format!("data: {fragment}\n\ndata: [DONE]\n\n");
+        let (url, seen) = crate::test_server::start(vec![crate::test_server::Route::new(
+            "POST /chat/completions",
+            200,
+            stream,
+        )])
+        .await;
+        let mut agent = agent_for(&url, Path::new("/tmp"));
+        agent.config = Arc::new(config);
+        let (sender, _receiver) = mpsc::unbounded_channel();
+        agent.send(Message::user("one"), &sender).await.unwrap();
+        agent.send(Message::user("two"), &sender).await.unwrap();
+        let bodies = seen.lock().unwrap().clone();
+        (bodies, agent.routed_provider().map(String::from))
+    }
+
+    #[tokio::test]
+    async fn the_first_upstream_provider_is_asked_for_again() {
+        let (bodies, routed) = two_turn_bodies(Config::default()).await;
+        assert!(!bodies[0].contains("\"order\""));
+        assert!(bodies[1].contains(r#""provider":{"allow_fallbacks":true,"order":["DeepInfra"]}"#));
+        assert_eq!(routed.as_deref(), Some("DeepInfra"));
+        let mut chosen = Config::default();
+        chosen.models.insert(
+            "m/x".into(),
+            ModelOptions {
+                providers: vec!["groq".into()],
+                ..ModelOptions::default()
+            },
+        );
+        let (bodies, routed) = two_turn_bodies(chosen).await;
+        assert!(bodies[1].contains(r#""order":["groq"]"#));
+        assert_eq!(routed, None);
     }
 
     #[test]
