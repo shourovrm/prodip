@@ -14,7 +14,7 @@ use std::sync::Arc;
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
-use crate::agent::{Agent, Event, Events, Inbox, Outcome};
+use crate::agent::{Agent, Compaction, Event, Events, Inbox, Outcome};
 use crate::client::Client;
 use crate::config::Config;
 use crate::message::{Message, Usage};
@@ -166,6 +166,7 @@ impl Delegate {
             session: None,
             context_window: None,
             last_prompt_tokens: 0,
+            compaction: Compaction::Ready,
             usage_by_model: BTreeMap::new(),
             routed_providers: BTreeMap::new(),
             checkpoints: None,

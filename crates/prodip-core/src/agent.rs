@@ -134,6 +134,7 @@ pub struct Agent {
     pub context_window: Option<u64>,
     /// The prompt size of the last model call; 0 after a compaction.
     pub last_prompt_tokens: u64,
+    pub compaction: Compaction,
     /// Usage summed per model over chat calls, compactions and titles, for
     /// `/cost`. A subagent's usage stays in the subagent.
     pub usage_by_model: BTreeMap<String, Usage>,
@@ -147,6 +148,17 @@ pub struct Agent {
     /// The checkpoint taken in the current turn, if it changed anything yet.
     pub turn_checkpoint: Option<String>,
     pub inbox: Inbox,
+}
+
+/// Where automatic compaction stands in a session.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Compaction {
+    #[default]
+    Ready,
+    /// Compacted; the next prompt holds only the summary and the request.
+    JustCompacted,
+    /// That prompt alone filled the threshold, so compacting cannot help.
+    Off,
 }
 
 /// How a run ended.
@@ -305,6 +317,7 @@ impl Agent {
         self.add_usage(&model, summary.usage)?;
         self.messages = vec![compact::summary_message(&summary.text)];
         self.last_prompt_tokens = 0;
+        self.compaction = Compaction::JustCompacted;
         Ok(())
     }
 
@@ -312,12 +325,24 @@ impl Agent {
     /// window; returns whether it did.
     async fn compact_if_due(&mut self, events: &Events) -> Result<bool> {
         let settings = &self.config.compact;
-        if !settings.auto || self.last_prompt_tokens == 0 {
+        if !settings.auto || self.last_prompt_tokens == 0 || self.compaction == Compaction::Off {
             return Ok(false);
         }
         let at_percent = settings.at_percent;
         let window = self.context_window(events).await;
+        let followed_compaction = self.compaction == Compaction::JustCompacted;
+        self.compaction = Compaction::Ready;
         if !compact::is_due(self.last_prompt_tokens, window, at_percent) {
+            return Ok(false);
+        }
+        if followed_compaction {
+            // Compacting again would only summarise the summary, in a loop.
+            self.compaction = Compaction::Off;
+            let notice = format!(
+                "Automatic compaction is off for this session: the summary and the request \
+                 alone fill {at_percent}% of the context window."
+            );
+            events.send(Event::Notice(notice)).ok();
             return Ok(false);
         }
         events
@@ -835,6 +860,7 @@ mod tests {
             session: None,
             context_window: None,
             last_prompt_tokens: 0,
+            compaction: Compaction::Ready,
             usage_by_model: BTreeMap::new(),
             routed_providers: BTreeMap::new(),
             checkpoints: None,
@@ -1052,6 +1078,38 @@ mod tests {
         let path = agent.session.as_ref().unwrap().path().to_path_buf();
         let (_, entries) = Session::open(&path).unwrap();
         assert_eq!(crate::session::messages_on_branch(&entries), agent.messages);
+        std::fs::remove_dir_all(&project).unwrap();
+    }
+
+    #[tokio::test]
+    async fn compaction_stops_when_the_summary_alone_fills_the_threshold() {
+        let project = temp_project("compact-floor");
+        let big_prompt = json!({ "choices": [{ "delta": { "tool_calls": [{ "index": 0, "id": "c1", "function": { "name": "nothing", "arguments": "{}" } }] } }], "usage": { "prompt_tokens": 900 } });
+        let big_prompt = format!("data: {big_prompt}\n\ndata: [DONE]\n\n");
+        let url = serve_sequence(vec![
+            big_prompt.clone(),
+            text_stream("SUMMARY"),
+            big_prompt,
+            text_stream("Done."),
+        ])
+        .await;
+        let mut agent = agent_for(&url, &project);
+        let mut config = Config::default();
+        config.compact.context_window = Some(1_000);
+        agent.config = Arc::new(config);
+        let (sender, receiver) = mpsc::unbounded_channel();
+        let notices = tokio::spawn(deny_and_collect_notices(receiver));
+        let outcome = agent.send(Message::user("go"), &sender).await.unwrap();
+        drop(sender);
+        assert_eq!(outcome, Outcome::Answered);
+        assert_eq!(agent.compaction, Compaction::Off);
+        let notices = notices.await.unwrap();
+        assert!(
+            notices
+                .iter()
+                .any(|notice| notice.starts_with("Automatic compaction is off")),
+            "{notices:?}"
+        );
         std::fs::remove_dir_all(&project).unwrap();
     }
 

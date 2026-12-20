@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use prodip_core::agent::{Agent, Events, Inbox};
+use prodip_core::agent::{Agent, Compaction, Events, Inbox};
 use prodip_core::checkpoints::Checkpoints;
 use prodip_core::client::Client;
 use prodip_core::config::{self, Config};
@@ -70,6 +70,7 @@ pub async fn start(
         session: Some(session),
         context_window: None,
         last_prompt_tokens: 0,
+        compaction: Compaction::Ready,
         usage_by_model: BTreeMap::new(),
         routed_providers: BTreeMap::new(),
         checkpoints,
