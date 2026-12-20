@@ -5,10 +5,12 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use prodip_core::agent::{Agent, Events};
+use prodip_core::agent::{Agent, Events, Inbox};
+use prodip_core::checkpoints::Checkpoints;
 use prodip_core::client::Client;
 use prodip_core::config::{self, Config};
 use prodip_core::delegate::Delegate;
+use prodip_core::peers::SharedSnapshot;
 use prodip_core::permissions::SessionGrants;
 use prodip_core::plugins::commands::{self, Command};
 use prodip_core::plugins::hooks::Hooks;
@@ -16,11 +18,14 @@ use prodip_core::plugins::{self, Plugin, mcp, skills};
 use prodip_core::providers::OPENROUTER;
 use prodip_core::session::{self, Session};
 use prodip_core::tool::{Tool, ToolContext};
+use prodip_core::tools::SendMessage;
 use prodip_core::tools::web_search::WebSearch;
 use prodip_core::{Result, media, memory, paths, prompt, tools};
 
 pub struct Setup {
     pub agent: Agent,
+    /// What other sessions read about this one; `send_message` signs with it.
+    pub snapshot: SharedSnapshot,
     pub commands: Vec<Command>,
     /// Problems worth showing that did not stop the start, such as an MCP
     /// server that failed to connect.
@@ -48,16 +53,11 @@ pub async fn start(
     let client = Client::new(&config)?;
     let plugins = plugins::discover(&plugins::user_plugins_dir()?, project_dir, trusted)?;
     let hooks = Arc::new(Hooks::load(&config.hooks, &plugins)?);
-    let (mut tools, notices) = collect_tools(&config, &client, &plugins).await?;
-    tools.push(Arc::new(Delegate {
-        client: client.clone(),
-        config: Arc::clone(&config),
-        tools: tools.clone(),
-        hooks: Arc::clone(&hooks),
-        events: events.clone(),
-    }));
+    let snapshot = SharedSnapshot::default();
+    let (tools, mut notices) = collect_tools(&config, &client, &plugins, &snapshot).await?;
     let (session, messages) = open_session(project_dir, &config.model, &choice)?;
-    let agent = Agent {
+    let checkpoints = open_checkpoints(project_dir, &config, &mut notices);
+    let mut agent = Agent {
         client,
         model: config.model.clone(),
         mode: config.permissions.mode,
@@ -71,14 +71,51 @@ pub async fn start(
         context_window: None,
         last_prompt_tokens: 0,
         usage_by_model: BTreeMap::new(),
+        routed_providers: BTreeMap::new(),
+        checkpoints,
+        turn_checkpoint: None,
+        inbox: Inbox::default(),
         config,
     };
+    add_delegate(&mut agent, events);
     let commands = commands::discover(&commands::command_dirs(project_dir, trusted, &plugins)?)?;
     Ok(Setup {
         agent,
+        snapshot,
         commands,
         notices,
     })
+}
+
+/// The tool that hands tasks to subagents, which get the agent's other tools.
+fn add_delegate(agent: &mut Agent, events: &Events) {
+    let delegate = Delegate {
+        client: agent.client.clone(),
+        config: Arc::clone(&agent.config),
+        tools: agent.tools.clone(),
+        hooks: Arc::clone(&agent.hooks),
+        events: events.clone(),
+    };
+    agent.tools.push(Arc::new(delegate));
+}
+
+/// The project's checkpoint store when checkpoints or auto-commit are on;
+/// when it cannot be opened, the session runs without and says why.
+fn open_checkpoints(
+    project_dir: &Path,
+    config: &Config,
+    notices: &mut Vec<String>,
+) -> Option<Checkpoints> {
+    if !config.git.checkpoints && !config.git.auto_commit {
+        return None;
+    }
+    match Checkpoints::open(project_dir) {
+        Ok(checkpoints) => Some(checkpoints),
+        Err(error) => {
+            notices.push(format!("No checkpoints this session: {error}"));
+            None
+        }
+    }
 }
 
 /// What every tool call gets: the folders, the sandbox, and the channel
@@ -131,11 +168,16 @@ async fn collect_tools(
     config: &Config,
     client: &Client,
     plugins: &[Plugin],
+    snapshot: &SharedSnapshot,
 ) -> Result<(Vec<Arc<dyn Tool>>, Vec<String>)> {
     let mut tools = tools::built_in(
         config.limits.tool_output_chars,
         config.limits.bash_timeout_secs,
     );
+    tools.push(Arc::new(SendMessage {
+        snapshot: Arc::clone(snapshot),
+        runtime_dir: paths::runtime_dir()?,
+    }));
     let mut notices = Vec::new();
     let openrouter = if client.is_openrouter() {
         Ok(client.clone())

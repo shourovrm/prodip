@@ -63,6 +63,22 @@ fn print_event(event: Event) {
         Event::Question { reply, .. } => {
             let _ = reply.send(None);
         }
-        Event::Reasoning(_) | Event::Usage(_) | Event::ToolFinished { .. } | Event::Title(_) => {}
+        Event::Subagent { event, .. } => print_event(*event),
+        Event::SubagentStarted { name, task, .. } => eprintln!("◆ {name}: {task}"),
+        Event::SubagentFinished {
+            worktree: Some(worktree),
+            ..
+        } => eprintln!(
+            "The subagent's changes wait on branch {} in {}; merge or delete it with git.",
+            worktree.branch,
+            worktree.path.display()
+        ),
+        Event::PeerMessage { from, text } => eprintln!("message from {from}: {text}"),
+        Event::Reasoning(_)
+        | Event::Usage(_)
+        | Event::ToolFinished { .. }
+        | Event::Title(_)
+        | Event::Checkpoint { .. }
+        | Event::SubagentFinished { .. } => {}
     }
 }

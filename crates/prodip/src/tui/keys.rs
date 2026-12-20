@@ -43,6 +43,10 @@ pub enum Action {
     Redraw,
     /// Ctrl+O: the latest tool call's whole output.
     ShowDetails,
+    /// Ctrl+A: the subagents dashboard.
+    ShowAgents,
+    /// Ctrl+G: the sessions dashboard, on the session that waits for an answer.
+    ShowWaitingSession,
     Nothing,
 }
 
@@ -82,7 +86,8 @@ fn control_action(code: KeyCode) -> Action {
         KeyCode::Char('v') => Action::Paste,
         KeyCode::Char('c') => Action::Interrupt,
         KeyCode::Char('d') => Action::Quit,
-        KeyCode::Char('a') => Action::Home,
+        KeyCode::Char('a') => Action::ShowAgents,
+        KeyCode::Char('g') => Action::ShowWaitingSession,
         KeyCode::Char('e') => Action::End,
         KeyCode::Char('p') => Action::CycleModel,
         KeyCode::Char('t') => Action::ToggleThinking,

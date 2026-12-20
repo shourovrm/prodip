@@ -13,7 +13,7 @@ use serde_json::Value;
 use super::diff;
 use super::text::{
     ACCENT, BORDER, CLAY, CODE_BACKGROUND, DIM, ERROR, Line, PicturePlace, Style, USER_BACKGROUND,
-    code_spans, truncate, wrap_line,
+    code_spans, display_width, truncate, wrap_line,
 };
 
 /// Lines of a tool result shown under its call; the model sees all of it.
@@ -33,6 +33,13 @@ pub enum Item {
     Notice(String),
     Error(String),
     Picture(PicturePlace),
+    /// A subagent's block; its work is in `Ui::subagents`.
+    Subagent {
+        id: String,
+        name: String,
+        task: String,
+        status: String,
+    },
 }
 
 struct Entry {
@@ -164,6 +171,53 @@ impl Transcript {
         (window, total)
     }
 
+    pub fn set_subagent_status(&mut self, subagent_id: &str, new_status: String) {
+        for entry in self.entries.iter_mut().rev() {
+            if let Item::Subagent { id, status, .. } = &mut entry.item
+                && id == subagent_id
+            {
+                *status = new_status;
+                entry.rendered = None;
+                return;
+            }
+        }
+    }
+
+    /// The last lines as plain text, for other sessions to read.
+    pub fn tail_text(&self, width: usize, count: usize) -> String {
+        let mut lines = Vec::new();
+        for entry in self.entries.iter().rev() {
+            let rendered = render(&entry.item, width, false);
+            lines.extend(rendered.iter().rev().map(Line::text));
+            if lines.len() >= count {
+                break;
+            }
+        }
+        lines.truncate(count);
+        lines.reverse();
+        lines.join("\n")
+    }
+
+    /// The latest tool call, for saying what a run is doing.
+    pub fn last_call(&self) -> Option<&ToolCall> {
+        self.entries
+            .iter()
+            .rev()
+            .find_map(|entry| match &entry.item {
+                Item::Tool { call, .. } => Some(call),
+                _ => None,
+            })
+    }
+
+    /// The id of the subagent whose block is on `row` of the last visible window.
+    pub fn subagent_at(&self, row: usize) -> Option<&str> {
+        let index = (*self.shown.get(row)?)?;
+        match &self.entries[index].item {
+            Item::Subagent { id, .. } => Some(id),
+            _ => None,
+        }
+    }
+
     /// The full output of the tool call on `row` of the last visible window.
     pub fn details_at(&self, row: usize, width: usize) -> Option<Details> {
         let index = (*self.shown.get(row)?)?;
@@ -224,7 +278,27 @@ fn render(item: &Item, width: usize, show_thinking: bool) -> Vec<Line> {
             0,
         ),
         Item::Picture(place) => picture_lines(*place),
+        Item::Subagent {
+            name, task, status, ..
+        } => subagent_lines(name, task, status, width),
     }
+}
+
+/// `◆ general  the task`, then how far it got.
+fn subagent_lines(name: &str, task: &str, status: &str, width: usize) -> Vec<Line> {
+    let mut head = Line::default();
+    head.push("◆ ", Style::color(BORDER));
+    head.push(name, Style::default().bold());
+    let first_line = task.lines().next().unwrap_or_default();
+    let task_room = width.saturating_sub(display_width(name) + 4);
+    head.push(
+        &format!("  {}", truncate(first_line, task_room)),
+        Style::color(DIM),
+    );
+    let mut lines = vec![head];
+    let note = format!("  ⎿ {status} · click or Ctrl+A shows its work");
+    lines.extend(wrap_line(&Line::styled(&note, Style::color(DIM)), width, 4));
+    lines
 }
 
 /// The user's prompt on a tinted band, so it stands apart from answers.
@@ -397,7 +471,7 @@ fn with_span_style(base: Style, span: SpanStyle) -> Style {
 }
 
 /// The argument a reader most wants to see: the command, path, query or task.
-fn call_summary(arguments: &str) -> String {
+pub fn call_summary(arguments: &str) -> String {
     let Ok(parsed) = serde_json::from_str::<Value>(arguments) else {
         return truncate(arguments, 100);
     };

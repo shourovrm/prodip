@@ -13,6 +13,7 @@ use prodip_core::models::{self, ModelInfo};
 use prodip_core::session::{self, Session};
 use prodip_core::{memory, permissions, prompt};
 
+use super::dashboard::{self, Board};
 use super::picker::{Picker, PickerItem};
 use super::reports;
 use super::settings::Panel;
@@ -20,7 +21,7 @@ use super::text::Line;
 use super::transcript::Item;
 use super::turn::show_history;
 use super::view::{Purpose, Ui, Window, mode_name};
-use super::{App, Next, clipboard, login};
+use super::{App, Next, clipboard, login, rewind};
 use crate::setup;
 
 /// Every command for suggestions: built-in ones, then the user's and plugins'.
@@ -65,6 +66,10 @@ pub fn run(app: &mut App, ui: &mut Ui, line: &str) -> Next {
         "memory" => open_memory_list(app, ui),
         "search" => search(ui, arguments),
         "permissions" => permissions_command(app, ui, arguments),
+        "undo" => return Next::Rewind(rewind::Job::Undo),
+        "rewind" => return Next::Rewind(rewind::Job::List),
+        "agents" => dashboard::open(ui, &app.peers, Board::Agents, 0),
+        "sessions" => dashboard::open(ui, &app.peers, Board::Sessions, 0),
         _ => return report(app, ui, name, arguments),
     }
     Next::Wait
@@ -250,6 +255,7 @@ pub fn picked(app: &mut App, ui: &mut Ui) -> Next {
         Purpose::Login => return login::picked_login(ui, &key),
         Purpose::Logout => login::picked_logout(app, ui, &key),
         Purpose::Provider => return login::picked_provider(app, ui, &key),
+        Purpose::Rewind => return Next::Rewind(rewind::Job::Restore(key)),
         Purpose::ScopedModels => {}
     }
     Next::Wait
@@ -564,7 +570,7 @@ fn open_in_editor(ui: &mut Ui, path: &Path) {
 }
 
 /// `5m ago`, `3h ago`, `2d ago`.
-fn age(modified: SystemTime) -> String {
+pub fn age(modified: SystemTime) -> String {
     let seconds = SystemTime::now()
         .duration_since(modified)
         .map_or(0, |elapsed| elapsed.as_secs());

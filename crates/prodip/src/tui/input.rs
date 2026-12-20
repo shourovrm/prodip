@@ -13,11 +13,13 @@ use prodip_core::message::{Message, Part};
 use prodip_core::permissions;
 
 use super::complete;
+use super::dashboard::{self, Board, Dashboard};
 use super::keys::{self, Action};
 use super::question::Progress;
+use super::sessions::Peers;
 use super::transcript::{Details, Item};
 use super::view::{Purpose, Selection, Ui, Window};
-use super::{App, Next, clipboard, login, slash};
+use super::{App, Next, agents, clipboard, login, slash};
 
 const WHEEL_LINES: usize = 3;
 
@@ -90,10 +92,7 @@ fn copy_selection(ui: &mut Ui) {
     };
     if selection.start == selection.end {
         ui.selection = None;
-        let details = ui
-            .transcript
-            .details_at(usize::from(selection.start.0), usize::from(ui.size.0));
-        show_details(ui, details);
+        on_click(ui, usize::from(selection.start.0));
         return;
     }
     let text = ui.selected_text().unwrap_or_default();
@@ -103,9 +102,48 @@ fn copy_selection(ui: &mut Ui) {
     }
 }
 
+/// Keys on a subagent's changes: scroll, merge, discard, or Esc to keep
+/// the branch.
+fn on_worktree_key(ui: &mut Ui, action: Action) -> Next {
+    let Some(Window::Worktree {
+        worktree, scroll, ..
+    }) = &mut ui.window
+    else {
+        return Next::Wait;
+    };
+    let choice = match action {
+        Action::HistoryBack | Action::PageUp => {
+            *scroll = scroll.saturating_sub(1);
+            return Next::Wait;
+        }
+        Action::HistoryForward | Action::PageDown => {
+            *scroll += 1;
+            return Next::Wait;
+        }
+        Action::Escape | Action::Interrupt => {
+            let worktree = worktree.clone();
+            ui.window = None;
+            agents::keep(ui, &worktree);
+            return Next::Wait;
+        }
+        Action::Insert('m') => agents::Choice::Merge,
+        Action::Insert('d') => agents::Choice::Discard,
+        _ => return Next::Wait,
+    };
+    let worktree = worktree.clone();
+    ui.window = None;
+    Next::Worktree(worktree, choice)
+}
+
 fn on_idle_key(app: &mut App, ui: &mut Ui, action: Action) -> Next {
+    if matches!(ui.window, Some(Window::Worktree { .. })) {
+        return on_worktree_key(ui, action);
+    }
     if ui.window.is_some() {
         return on_window_key(app, ui, action);
+    }
+    if dashboard::on_key(ui, &app.peers, action) {
+        return Next::Wait;
     }
     if !ui.completions.is_empty() && on_completion_key(ui, action) {
         return Next::Wait;
@@ -142,6 +180,21 @@ fn on_view_key(ui: &mut Ui, action: Action) -> bool {
         _ => return false,
     }
     true
+}
+
+/// A click on a subagent's block opens its work; on a tool call, its output.
+fn on_click(ui: &mut Ui, row: usize) {
+    if let Some(id) = ui.transcript.subagent_at(row) {
+        let selected = ui.subagents.iter().position(|subagent| subagent.id == id);
+        ui.dashboard = Some(Dashboard {
+            board: Board::Agents,
+            selected: selected.unwrap_or(0),
+            full: true,
+        });
+        return;
+    }
+    let details = ui.transcript.details_at(row, usize::from(ui.size.0));
+    show_details(ui, details);
 }
 
 /// Opens a tool call's whole output in a window above the input.
@@ -239,7 +292,7 @@ fn on_window_key(app: &mut App, ui: &mut Ui, action: Action) -> Next {
             Action::HistoryForward | Action::PageDown => *scroll += 1,
             _ => {}
         },
-        Window::KeyEntry { .. } => {}
+        Window::KeyEntry { .. } | Window::Worktree { .. } => {}
     }
     Next::Wait
 }
@@ -378,7 +431,11 @@ fn paste(ui: &mut Ui) {
 
 /// Events during a run: answers to a permission question or the model's
 /// questions, Esc, and typing ahead.
-pub fn on_running_event(ui: &mut Ui, terminal_event: TerminalEvent) -> io::Result<Flow> {
+pub fn on_running_event(
+    ui: &mut Ui,
+    peers: &Peers,
+    terminal_event: TerminalEvent,
+) -> io::Result<Flow> {
     let TerminalEvent::Key(key) = terminal_event else {
         on_screen_event(ui, terminal_event);
         return ui.draw().map(|()| Flow::Continue);
@@ -386,12 +443,12 @@ pub fn on_running_event(ui: &mut Ui, terminal_event: TerminalEvent) -> io::Resul
     if key.kind != KeyEventKind::Press {
         return Ok(Flow::Continue);
     }
-    let flow = on_running_key(ui, keys::action(key));
+    let flow = on_running_key(ui, peers, keys::action(key));
     ui.draw()?;
     Ok(flow)
 }
 
-fn on_running_key(ui: &mut Ui, action: Action) -> Flow {
+fn on_running_key(ui: &mut Ui, peers: &Peers, action: Action) -> Flow {
     if matches!(ui.window, Some(Window::Question(_))) {
         if matches!(action, Action::Escape | Action::Interrupt) {
             if let Some(Window::Question(dialog)) = &mut ui.window {
@@ -407,6 +464,9 @@ fn on_running_key(ui: &mut Ui, action: Action) -> Flow {
         && let Action::Insert(answer) = action
     {
         answer_permission(ui, answer);
+        return Flow::Continue;
+    }
+    if dashboard::on_key(ui, peers, action) {
         return Flow::Continue;
     }
     if on_view_key(ui, action) {

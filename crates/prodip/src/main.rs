@@ -89,7 +89,11 @@ async fn interactive(choice: SessionChoice) -> Result<()> {
         width,
     );
     banner.push(tui::text::Line::default());
-    for notice in &started.notices {
+    let (peers, peer_events, peer_notice) = tui::Peers::start(
+        std::sync::Arc::clone(&started.agent.inbox),
+        started.snapshot,
+    );
+    for notice in started.notices.iter().chain(&peer_notice) {
         banner.push(tui::text::Line::plain(notice));
     }
     let app = tui::App {
@@ -98,6 +102,8 @@ async fn interactive(choice: SessionChoice) -> Result<()> {
         events,
         commands: started.commands,
         banner,
+        peers,
+        peer_events,
     };
     tui::run(app).await?;
     Ok(())

@@ -1,11 +1,14 @@
 //! The footer under the input: a line for what is running, then the status
 //! bar, one line of parts split by pipes as in Claude Code's bar:
-//! provider | model · effort | folder ⎇ branch | context | money | mode.
+//! provider | model · effort | folder ⎇ branch | context | agents |
+//! sessions | mode | money.
 
+use std::fmt::Write;
 use std::path::{Path, PathBuf};
 
 use crossterm::style::Color;
 use prodip_core::config::StatusItem;
+use prodip_core::peers::PeerState;
 
 use super::text::{ACCENT, ADDED, BORDER, CLAY, DIM, ERROR, Line, Style};
 use super::view::{Ui, mode_name, spread};
@@ -29,19 +32,31 @@ impl Ui {
         let shows = |item: StatusItem| self.config.statusline.show.contains(&item);
         let mut parts = Vec::new();
         if shows(StatusItem::Model) {
-            parts.push((self.config.provider.clone(), TEAL));
+            let provider = match &self.routed_provider {
+                Some(upstream) => format!("{} → {upstream}", self.config.provider),
+                None => self.config.provider.clone(),
+            };
+            parts.push((provider, TEAL));
             parts.push((self.model_and_effort(), CLAY));
         }
         parts.push((self.place(), BORDER));
         if shows(StatusItem::Context) {
             parts.push((self.context_text(), self.context_color()));
         }
-        let money = self.money();
-        if !money.is_empty() {
-            parts.push((money, ADDED));
+        let running = super::agents::running(self);
+        if running > 0 {
+            parts.push((format!("agents ◐ {running}"), BORDER));
+        }
+        if !self.other_sessions.is_empty() {
+            parts.push((self.sessions_text(), BORDER));
         }
         if shows(StatusItem::Mode) {
             parts.push((mode_name(self.mode).to_string(), ACCENT));
+        }
+        // Last, as the longest part and the first to be cut on a narrow window.
+        let money = self.money();
+        if !money.is_empty() {
+            parts.push((money, ADDED));
         }
         let mut line = Line::default();
         for (index, (text, color)) in parts.iter().enumerate() {
@@ -51,6 +66,20 @@ impl Ui {
             line.push(text, Style::color(*color));
         }
         line
+    }
+
+    /// `sessions 2◐ 1?`: the other sessions working and waiting for an answer.
+    fn sessions_text(&self) -> String {
+        let working = self.sessions_in(PeerState::Working);
+        let waiting = self.sessions_in(PeerState::Waiting);
+        let idle = self.other_sessions.len() - working - waiting;
+        let mut text = "sessions".to_string();
+        for (count, mark) in [(working, "◐"), (waiting, "?"), (idle, "·")] {
+            if count > 0 {
+                let _ = write!(text, " {count}{mark}");
+            }
+        }
+        text
     }
 
     fn model_and_effort(&self) -> String {
@@ -233,7 +262,7 @@ mod tests {
             (80, 24),
             &config,
             "qwen/qwen4".to_string(),
-            "~/repos/prodip".to_string(),
+            PathBuf::from("/x/repos/prodip"),
         );
         ui.branch = Some("main".to_string());
         ui.context_window = Some(1000);

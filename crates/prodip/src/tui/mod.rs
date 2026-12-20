@@ -2,8 +2,10 @@
 //! loop waits for keys while idle; during a run it also handles the agent's
 //! events and a timer for the spinner. Esc stops a run by dropping it.
 
+mod agents;
 mod clipboard;
 mod complete;
+mod dashboard;
 mod diff;
 mod editor;
 mod frame;
@@ -14,6 +16,8 @@ mod picker;
 mod picture;
 mod question;
 mod reports;
+mod rewind;
+mod sessions;
 mod settings;
 mod slash;
 mod status_bar;
@@ -33,6 +37,7 @@ use prodip_core::message::Message;
 use prodip_core::plugins::commands::Command;
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
 
+pub use sessions::Peers;
 use text::Line;
 use transcript::Item;
 use view::Ui;
@@ -43,6 +48,8 @@ pub struct App {
     pub events: UnboundedReceiver<Event>,
     pub commands: Vec<Command>,
     pub banner: Vec<Line>,
+    pub peers: sessions::Peers,
+    pub peer_events: UnboundedReceiver<sessions::PeerEvent>,
 }
 
 /// What the idle loop does after a key.
@@ -55,6 +62,10 @@ pub enum Next {
     OpenModels(view::Purpose),
     /// A browser sign-in, waited for until it ends or Esc cancels it.
     SignIn(&'static prodip_core::providers::Provider),
+    /// `/undo` or `/rewind`.
+    Rewind(rewind::Job),
+    /// Merge or discard what a subagent changed in its worktree.
+    Worktree(prodip_core::worktree::Worktree, agents::Choice),
     Quit,
 }
 
@@ -71,13 +82,8 @@ struct Background {
 /// Fails when the terminal cannot be set up or written to.
 pub async fn run(mut app: App) -> io::Result<()> {
     let _window = terminal::FullWindow::enter()?;
-    let size = crossterm::terminal::size()?;
-    let folder = crate::home_relative(&app.agent.context.project_dir);
-    let mut ui = Ui::new(size, &app.agent.config, app.agent.model.clone(), folder);
-    ui.prompt_tokens = app.agent.estimated_prompt_tokens();
-    ui.branch = status_bar::git_branch(&app.agent.context.project_dir);
-    ui.transcript.push(Item::Lines(app.banner.clone()));
-    turn::show_history(&mut ui, &app.agent.messages);
+    let mut ui = new_ui(&app, crossterm::terminal::size()?);
+    app.peers.publish(&ui);
     let mut terminal_events = spawn_terminal_reader();
     let (background_sender, mut background) = mpsc::unbounded_channel();
     refresh_in_background(&app.agent, &background_sender);
@@ -92,8 +98,10 @@ pub async fn run(mut app: App) -> io::Result<()> {
                 ui.draw()?;
                 Next::Wait
             }
+            Some(peer_event) = app.peer_events.recv() => on_idle_peer_event(&app.peers, &mut ui, peer_event)?,
             else => break,
         };
+        app.peers.publish(&ui);
         let runs_the_agent = matches!(next, Next::Send(_) | Next::Compact(_));
         if !act(&mut app, &mut ui, &mut terminal_events, next).await? {
             break;
@@ -104,10 +112,37 @@ pub async fn run(mut app: App) -> io::Result<()> {
             || app.agent.config.provider != provider_before
         {
             refresh_in_background(&app.agent, &background_sender);
-            ui.branch = status_bar::git_branch(&app.agent.context.project_dir);
+            ui.branch = status_bar::git_branch(&ui.project_dir);
         }
     }
     Ok(())
+}
+
+/// The window with the banner and any resumed conversation.
+fn new_ui(app: &App, size: (u16, u16)) -> Ui {
+    let project_dir = app.agent.context.project_dir.clone();
+    let mut ui = Ui::new(
+        size,
+        &app.agent.config,
+        app.agent.model.clone(),
+        project_dir,
+    );
+    ui.prompt_tokens = app.agent.estimated_prompt_tokens();
+    ui.branch = status_bar::git_branch(&ui.project_dir);
+    ui.transcript.push(Item::Lines(app.banner.clone()));
+    turn::show_history(&mut ui, &app.agent.messages);
+    ui
+}
+
+/// Another session's request or the listing while idle; a message from
+/// another session starts a turn, so the agent reads it.
+fn on_idle_peer_event(peers: &Peers, ui: &mut Ui, event: sessions::PeerEvent) -> io::Result<Next> {
+    let reaction = sessions::on_event(peers, ui, event);
+    ui.draw()?;
+    Ok(match reaction {
+        sessions::Reaction::Answer(text) => Next::Send(Message::user(text)),
+        sessions::Reaction::Nothing | sessions::Reaction::Stop => Next::Wait,
+    })
 }
 
 /// Runs what a key asked for, then whatever was queued during it. False
@@ -132,10 +167,22 @@ async fn act(
                 ui.draw()?;
                 continue;
             }
+            Next::Rewind(job) => {
+                rewind::run(app, ui, job).await;
+                ui.draw()?;
+                return Ok(true);
+            }
+            Next::Worktree(worktree, choice) => {
+                agents::decide(ui, worktree, choice).await;
+                ui.draw()?;
+                return Ok(true);
+            }
             Next::Send(message) => turn::Job::Send(message),
             Next::Compact(focus) => turn::Job::Compact(focus),
         };
         turn::run(app, ui, terminal_events, job).await?;
+        agents::review_next(ui).await;
+        ui.draw()?;
         next = input::send_queued(app, ui);
     }
 }

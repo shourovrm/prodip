@@ -4,17 +4,22 @@
 //! filling the rest, scrolled with the wheel or Page Up and Page Down.
 
 use std::io;
+use std::path::PathBuf;
 use std::time::Instant;
 
 use prodip_core::account::Account;
 use prodip_core::config::{Config, Mode};
 use prodip_core::message::Part;
+use prodip_core::peers::{PeerState, PeerStatus};
 use prodip_core::permissions::Suggestion;
 use prodip_core::providers::Provider;
 use prodip_core::tool::Request;
+use prodip_core::worktree::Worktree;
 use tokio::sync::oneshot;
 
+use super::agents::Subagent;
 use super::complete::Suggestion as Completion;
+use super::dashboard::Dashboard;
 use super::editor::Editor;
 use super::frame::{Frame, Screen};
 use super::picker::Picker;
@@ -29,6 +34,11 @@ use prodip_core::agent::Approval;
 
 const INPUT_PROMPT: &str = "› ";
 const MAX_INPUT_ROWS: usize = 8;
+const STRIP_BACKGROUND: crossterm::style::Color = crossterm::style::Color::Rgb {
+    r: 0x3a,
+    g: 0x33,
+    b: 0x20,
+};
 /// A window takes at most this share of the screen's height, in tenths.
 const WINDOW_TENTHS: usize = 6;
 
@@ -36,6 +46,20 @@ pub struct PendingPermission {
     pub request: Request,
     pub suggestion: Option<Suggestion>,
     pub reply: oneshot::Sender<Approval>,
+}
+
+impl PendingPermission {
+    pub fn new(
+        request: Request,
+        suggestion: Option<Suggestion>,
+        reply: oneshot::Sender<Approval>,
+    ) -> Self {
+        Self {
+            request,
+            suggestion,
+            reply,
+        }
+    }
 }
 
 /// What a picker is choosing.
@@ -49,6 +73,7 @@ pub enum Purpose {
     Login,
     Logout,
     Provider,
+    Rewind,
 }
 
 /// A window over the conversation; keys go to it while it is open.
@@ -65,6 +90,12 @@ pub enum Window {
     KeyEntry {
         provider: &'static Provider,
         key: String,
+    },
+    /// A subagent's changes in its worktree, to merge or discard.
+    Worktree {
+        worktree: Worktree,
+        lines: Vec<Line>,
+        scroll: usize,
     },
 }
 
@@ -83,6 +114,8 @@ pub struct Ui {
     pub config: Config,
     pub mode: Mode,
     pub model: String,
+    pub project_dir: PathBuf,
+    /// The project folder as shown, such as `~/repos/prodip`.
     pub folder: String,
     pub title: Option<String>,
     /// The project's git branch, for the status bar.
@@ -111,10 +144,21 @@ pub struct Ui {
     pub next_picture_id: u32,
     /// The conversation's rows on screen at the last draw, for scrolling by a page.
     pub transcript_rows: usize,
+    pub subagents: Vec<Subagent>,
+    /// Subagent worktrees whose changes wait for the user to merge or discard.
+    pub worktrees: Vec<Worktree>,
+    pub dashboard: Option<Dashboard>,
+    pub other_sessions: Vec<PeerStatus>,
+    /// The other session the dashboard shows, and its last transcript lines.
+    pub watched_session: Option<u32>,
+    pub watched_tail: String,
+    pub started_ms: u64,
+    /// The `OpenRouter` upstream provider the model sticks to, for the cache.
+    pub routed_provider: Option<String>,
 }
 
 impl Ui {
-    pub fn new(size: (u16, u16), config: &Config, model: String, folder: String) -> Self {
+    pub fn new(size: (u16, u16), config: &Config, model: String, project_dir: PathBuf) -> Self {
         Self {
             screen: Screen::default(),
             size,
@@ -123,7 +167,8 @@ impl Ui {
             config: config.clone(),
             mode: config.permissions.mode,
             model,
-            folder,
+            folder: crate::home_relative(&project_dir),
+            project_dir,
             title: None,
             branch: None,
             prompt_tokens: 0,
@@ -144,6 +189,14 @@ impl Ui {
             pictures: super::picture::supported(),
             next_picture_id: 1,
             transcript_rows: 0,
+            subagents: Vec::new(),
+            worktrees: Vec::new(),
+            dashboard: None,
+            other_sessions: Vec::new(),
+            watched_session: None,
+            watched_tail: String::new(),
+            started_ms: prodip_core::login::now_secs() * 1000,
+            routed_provider: None,
         }
     }
 
@@ -163,7 +216,11 @@ impl Ui {
         self.transcript_rows = rows;
         let mut frame = Frame::new(width, height);
         let mut row = 0;
-        for line in self.conversation(columns, rows) {
+        let main_area = match self.dashboard.filter(|dashboard| dashboard.full) {
+            Some(dashboard) => self.dashboard_window(dashboard, columns, rows),
+            None => self.conversation(columns, rows),
+        };
+        for line in main_area {
             frame.draw(to_u16(row), 0, &line);
             row += 1;
         }
@@ -241,9 +298,14 @@ impl Ui {
                 columns,
             ));
         }
+        if let Some(dashboard) = self.dashboard.filter(|dashboard| !dashboard.full) {
+            lines.push(rule(columns, BORDER));
+            lines.extend(self.dashboard_list(dashboard, columns));
+        }
         if let Some(pending) = &self.permission {
             lines.extend(permission_lines(pending, columns));
         }
+        lines.extend(self.waiting_session_strip(columns));
         lines.extend(self.completion_lines(columns));
         for (text, _) in &self.queued {
             let first_line = text.lines().next().unwrap_or_default();
@@ -254,6 +316,24 @@ impl Ui {
         }
         lines.truncate(room);
         lines
+    }
+
+    /// One line while another session waits for an answer, so it is not missed.
+    fn waiting_session_strip(&self, columns: usize) -> Option<Line> {
+        let waiting = self
+            .other_sessions
+            .iter()
+            .find(|session| session.state == PeerState::Waiting)?;
+        let folder = waiting.project.rsplit('/').next().unwrap_or_default();
+        let text = format!(
+            " ? {folder} · {} {}   Ctrl+G answers it",
+            waiting.title, waiting.detail
+        );
+        let strip = Line::styled(
+            &truncate(&text, columns),
+            Style::color(ACCENT).on(STRIP_BACKGROUND),
+        );
+        Some(strip.filled(STRIP_BACKGROUND))
     }
 
     /// The suggestions for the word being typed, the chosen one marked.
@@ -297,38 +377,44 @@ impl Ui {
     }
 }
 
+/// The open window's rows. Text windows show a title, then their lines
+/// from `scroll` on, as many as fit in `room` rows.
 fn window_lines(window: &Window, config: &Config, room: usize, columns: usize) -> Vec<Line> {
-    match window {
-        Window::Picker(picker, _) => picker.lines(room, columns),
-        Window::Settings(panel) => panel.lines(config),
-        Window::Question(dialog) => dialog
-            .lines()
-            .iter()
-            .flat_map(|line| wrap_line(line, columns, 2))
-            .collect(),
+    let (title, lines, scroll) = match window {
+        Window::Picker(picker, _) => return picker.lines(room, columns),
+        Window::Settings(panel) => return panel.lines(config),
+        Window::Question(dialog) => {
+            return dialog
+                .lines()
+                .iter()
+                .flat_map(|line| wrap_line(line, columns, 2))
+                .collect();
+        }
+        Window::KeyEntry { provider, key } => return key_entry_lines(provider, key, columns),
         Window::Text {
             title,
             lines,
             scroll,
+        } => (format!("{title}  (↑↓ scroll · Esc closes)"), lines, *scroll),
+        Window::Worktree {
+            worktree,
+            lines,
+            scroll,
         } => {
-            let mut shown = vec![Line::styled(
-                &format!("{title}  (↑↓ scroll · Esc closes)"),
-                Style::color(ACCENT).bold(),
-            )];
-            let wrapped: Vec<Line> = lines
-                .iter()
-                .flat_map(|line| wrap_line(line, columns, 2))
-                .collect();
-            shown.extend(
-                wrapped
-                    .into_iter()
-                    .skip(*scroll)
-                    .take(room.saturating_sub(1)),
+            let title = format!(
+                "Changes by the subagent on {}  [m] merge into your files · [d] discard · \
+                 Esc keeps the branch",
+                worktree.branch
             );
-            shown
+            (title, lines, *scroll)
         }
-        Window::KeyEntry { provider, key } => key_entry_lines(provider, key, columns),
-    }
+    };
+    let title = Line::styled(&title, Style::color(ACCENT).bold());
+    let mut shown = wrap_line(&title, columns, 2);
+    let room = room.saturating_sub(shown.len());
+    let wrapped = lines.iter().flat_map(|line| wrap_line(line, columns, 2));
+    shown.extend(wrapped.skip(scroll).take(room));
+    shown
 }
 
 fn key_entry_lines(provider: &Provider, key: &str, columns: usize) -> Vec<Line> {
@@ -416,6 +502,7 @@ fn input_rows(
 
 pub fn mode_name(mode: Mode) -> &'static str {
     match mode {
+        Mode::Auto => "auto",
         Mode::Default => "ask before changes",
         Mode::AcceptEdits => "accept edits",
         Mode::Plan => "plan (read-only)",

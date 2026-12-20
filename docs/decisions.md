@@ -430,3 +430,31 @@ Changes D-002's "OpenRouter only for now".
   status, tail, message, answer and stop requests, one JSON line each.
   Messages from other sessions enter the conversation marked as not from
   the user, and count as outside content.
+
+## D-026 · 2026-12-20 · Status bar, blocks, dashboards, install
+
+- The footer is one status bar split by pipes, as in Claude Code's: the
+  provider (with `→ upstream` once routing sticks), the model and effort,
+  the folder and git branch (read from `.git/HEAD`, no process), a context
+  spark coloured against the compaction threshold, running subagents, other
+  sessions, the mode, and money last, since it is the first part cut.
+- Tool output past three lines and diffs past twelve are cut to a preview;
+  a click on the block, or Ctrl+O for the latest, opens all of it in a
+  window above the input.
+- Subagents show as a block in the conversation that follows their steps.
+  `/agents` or Ctrl+A opens a list over the conversation; Enter widens it
+  to the whole window with the chosen subagent's live transcript beside the
+  list. Changes a subagent left in a worktree open in a window when the run
+  ends: `m` merges, `d` discards, Esc keeps the branch. Paths into the
+  project in a subagent's task are rewritten to its worktree.
+- `/sessions` lists the other Prodip sessions the same way; the wide view
+  shows the chosen one's last transcript lines. `y`/`n` answer its
+  permission question, `x` stops its run, and text typed and sent goes to
+  it as a message. While another session waits for an answer, a strip above
+  the input says so; Ctrl+G opens it. A message that arrives while idle
+  starts a turn.
+- `/undo` restores the latest checkpoint, `/rewind` a chosen one.
+- Releases: one binary per system on GitHub (Linux x86_64 and arm64, a
+  macOS universal binary, Windows x86_64), each signed with minisign.
+  `install.sh` (`curl … | sh`) and `install.ps1` (`irm … | iex`) pick the
+  system's binary; `prodip update` checks the signature every time.

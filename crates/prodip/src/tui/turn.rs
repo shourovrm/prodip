@@ -11,13 +11,17 @@ use prodip_core::{permissions, prompt};
 use tokio::sync::mpsc::UnboundedReceiver;
 
 use super::App;
+use super::agents::{self, Subagent};
 use super::input::{self, Flow};
 use super::picture;
 use super::question::QuestionDialog;
+use super::sessions::{self, Peers, Reaction};
 use super::terminal::FullWindow;
 use super::text::PicturePlace;
 use super::transcript::Item;
 use super::view::{PendingPermission, Ui, Window};
+
+const COMPACTED: &str = "Compacted the conversation into a summary.";
 
 /// What a run does: answer a message, or compact the conversation.
 pub enum Job {
@@ -56,11 +60,16 @@ pub async fn run(
                 result = &mut run => break Some(result),
                 Some(event) = app.events.recv() => on_event(ui, event)?,
                 Some(terminal_event) = terminal_events.recv() => {
-                    if input::on_running_event(ui, terminal_event)? == Flow::Stop {
+                    if input::on_running_event(ui, &app.peers, terminal_event)? == Flow::Stop {
                         break None;
                     }
                 }
-                _ = ticks.tick() => ui.draw()?,
+                Some(peer_event) = app.peer_events.recv() => {
+                    if sessions::on_event(&app.peers, ui, peer_event) == Reaction::Stop {
+                        break None;
+                    }
+                }
+                _ = ticks.tick() => tick(&app.peers, ui)?,
             }
         }
     };
@@ -85,6 +94,8 @@ fn finish(
         ui.window = None;
     }
     ui.working_since = None;
+    ui.routed_provider = app.agent.routed_provider().map(String::from);
+    app.peers.publish(ui);
     let item = match result {
         None => Some(Item::Notice("Stopped.".to_string())),
         Some(Ok(Outcome::Answered | Outcome::StepLimit)) => None,
@@ -113,12 +124,8 @@ pub fn on_event(ui: &mut Ui, event: Event) -> io::Result<()> {
             ui.transcript.finish_tool(&call_id, output);
         }
         Event::PermissionNeeded { request, reply, .. } => {
-            let suggestion = permissions::suggestion(&request);
-            ui.permission = Some(PendingPermission {
-                request,
-                suggestion,
-                reply,
-            });
+            let suggestion = permissions::suggestion(&request, &ui.project_dir);
+            ui.permission = Some(PendingPermission::new(request, suggestion, reply));
         }
         Event::Usage(usage) => {
             ui.prompt_tokens = usage.prompt_tokens;
@@ -128,9 +135,7 @@ pub fn on_event(ui: &mut Ui, event: Event) -> io::Result<()> {
         Event::Compacted(usage) => {
             ui.total_cost += usage.cost;
             ui.prompt_tokens = 0;
-            ui.transcript.push(Item::Notice(
-                "Compacted the conversation into a summary.".to_string(),
-            ));
+            ui.transcript.push(Item::Notice(COMPACTED.to_string()));
         }
         Event::Notice(text) => ui.transcript.push(Item::Notice(text)),
         Event::Question { questions, reply } => {
@@ -140,7 +145,46 @@ pub fn on_event(ui: &mut Ui, event: Event) -> io::Result<()> {
             FullWindow::set_title(&format!("prodip · {title}"))?;
             ui.title = Some(title);
         }
+        Event::SubagentStarted { .. }
+        | Event::Subagent { .. }
+        | Event::SubagentFinished { .. }
+        | Event::PeerMessage { .. } => return on_other_agent_event(ui, event),
+        Event::Checkpoint { .. } => {} // `/undo` and `/rewind` list them.
     }
+    ui.draw()
+}
+
+/// Events from other agents. A subagent's own work goes to its block and
+/// the dashboard; its permission requests and questions are the user's to
+/// answer, as the main agent's are. A message from another session is shown
+/// as the agent reads it.
+fn on_other_agent_event(ui: &mut Ui, event: Event) -> io::Result<()> {
+    match event {
+        Event::SubagentStarted {
+            id,
+            name,
+            task,
+            model,
+        } => agents::started(ui, Subagent::new(id, name, task, model)),
+        Event::Subagent { id, event } => match *event {
+            event @ (Event::PermissionNeeded { .. } | Event::Question { .. }) => {
+                return on_event(ui, event);
+            }
+            event => agents::on_event(ui, &id, event),
+        },
+        Event::SubagentFinished { id, worktree, .. } => agents::finished(ui, &id, worktree),
+        Event::PeerMessage { from, text } => {
+            let note = format!("✉ message from {from}: {text}");
+            ui.transcript.push(Item::Notice(note));
+        }
+        _ => {}
+    }
+    ui.draw()
+}
+
+/// The spinner's beat: tells other sessions what this one does, and redraws.
+fn tick(peers: &Peers, ui: &mut Ui) -> io::Result<()> {
+    peers.publish(ui);
     ui.draw()
 }
 

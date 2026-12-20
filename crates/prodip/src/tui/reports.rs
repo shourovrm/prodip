@@ -19,6 +19,16 @@ pub const BUILT_IN: &[(&str, &str)] = &[
     ("login", "sign in to a provider: browser or API key"),
     ("logout", "forget a saved login"),
     ("provider", "switch to a provider you have a key for"),
+    (
+        "undo",
+        "put the files back as they were before the last change",
+    ),
+    ("rewind", "put the files back to a chosen checkpoint"),
+    ("agents", "this session's subagents and their work (Ctrl+A)"),
+    (
+        "sessions",
+        "the other Prodip sessions: watch, answer, message, stop",
+    ),
     ("mode", "cycle the permission mode (also Shift+Tab)"),
     ("config", "settings: models, auto-compact, footer, sandbox"),
     (
@@ -70,12 +80,11 @@ const SHORTCUTS: &[(&str, &str)] = &[
     ("Ctrl+Home, Ctrl+End", "top and bottom of the conversation"),
     ("Mouse drag", "select text; letting go copies it"),
     ("Up, Down", "earlier messages"),
-    ("Ctrl+A, Ctrl+E", "start and end of the line"),
+    ("Home, End, Ctrl+E", "start and end of the line"),
     ("Ctrl+L", "draw the window again"),
-    (
-        "Ctrl+O",
-        "the latest tool call's whole output (or click a block)",
-    ),
+    ("Ctrl+O", "the last tool call's whole output"),
+    ("Ctrl+A", "the subagents dashboard"),
+    ("Ctrl+G", "answer the session that waits for you"),
     ("Ctrl+C", "clear the input; on an empty input, leave"),
     ("Ctrl+D", "leave, on an empty input"),
 ];

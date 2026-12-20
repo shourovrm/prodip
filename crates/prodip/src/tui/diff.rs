@@ -83,6 +83,71 @@ pub fn lines(diff: &str, width: usize) -> Vec<Line> {
     lines
 }
 
+/// A hunk of a git patch: the file, the line it starts at in the new file,
+/// and its rows starting with " ", "-" or "+".
+struct Hunk<'a> {
+    path: &'a str,
+    start: usize,
+    rows: Vec<&'a str>,
+}
+
+/// A git patch, such as a subagent's changes, drawn as an edit's diff is:
+/// each file's name, then its hunks numbered as in the file.
+pub fn patch_lines(patch: &str, width: usize) -> Vec<Line> {
+    let mut shown = Vec::new();
+    let mut shown_path = "";
+    for hunk in hunks(patch) {
+        if hunk.path != shown_path {
+            shown.push(Line::styled(
+                &format!("▸ {}", hunk.path),
+                Style::color(DIM).bold(),
+            ));
+            shown_path = hunk.path;
+        }
+        let context_before = hunk
+            .rows
+            .iter()
+            .take_while(|row| row.starts_with(' '))
+            .count();
+        let mut text = format!("@@ {}:{}", hunk.path, hunk.start + context_before);
+        for row in &hunk.rows {
+            text.push('\n');
+            text.push_str(row);
+        }
+        shown.extend(lines(&text, width));
+    }
+    shown
+}
+
+fn hunks(patch: &str) -> Vec<Hunk<'_>> {
+    let mut hunks: Vec<Hunk<'_>> = Vec::new();
+    let mut file = "";
+    for row in patch.lines() {
+        if let Some(name) = row.strip_prefix("+++ b/") {
+            file = name;
+        } else if let Some(range) = row.strip_prefix("@@ -") {
+            // `a,b +c,d @@`: the hunk starts at line c of the new file.
+            let start = range
+                .split_once(" +")
+                .and_then(|(_, new)| new.split([',', ' ']).next())
+                .and_then(|number| number.parse().ok())
+                .unwrap_or(1);
+            hunks.push(Hunk {
+                path: file,
+                start,
+                rows: Vec::new(),
+            });
+        } else if let Some(hunk) = hunks.last_mut()
+            && !row.starts_with("--- ")
+            && !row.starts_with("+++ ")
+            && row.starts_with([' ', '-', '+'])
+        {
+            hunk.rows.push(row);
+        }
+    }
+    hunks
+}
+
 /// `Added 6 lines, removed 2 lines`, leaving out a part that is zero.
 fn summary(added: usize, removed: usize) -> String {
     let count = |number: usize, verb: &str| {
@@ -199,6 +264,24 @@ mod tests {
             ]
         );
         assert_eq!(shown[4].fill, Some(REMOVED_BACKGROUND));
+    }
+
+    #[test]
+    fn a_git_patch_shows_each_file_and_numbers_its_hunks() {
+        let patch = "diff --git a/main.rs b/main.rs\nindex f328e4d..f314c81 100644\n--- a/main.rs\n+++ b/main.rs\n@@ -1 +1,3 @@\n fn main() {}\n+\n+fn add() {}\ndiff --git a/new.txt b/new.txt\nnew file mode 100644\n--- /dev/null\n+++ b/new.txt\n@@ -0,0 +1 @@\n+x\n";
+        assert_eq!(
+            texts(&patch_lines(patch, 40)),
+            [
+                "▸ main.rs",
+                "  ⎿ Added 2 lines",
+                "  1   fn main() {}",
+                "  2 +",
+                "  3 + fn add() {}",
+                "▸ new.txt",
+                "  ⎿ Added 1 line",
+                "  1 + x",
+            ]
+        );
     }
 
     #[test]
