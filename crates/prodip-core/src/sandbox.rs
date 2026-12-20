@@ -3,6 +3,7 @@
 //! environment without API keys, and a seccomp filter (decision D-012).
 
 use std::env;
+use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -124,8 +125,12 @@ fn expand_home(folder: &str, home: &Path) -> PathBuf {
 
 /// The program's path in `$PATH`, as `which` finds it.
 pub(crate) fn find_program(name: &str) -> Option<PathBuf> {
-    let search_path = env::var_os("PATH")?;
-    env::split_paths(&search_path)
+    find_in_path(&env::var_os("PATH")?, name)
+}
+
+/// The program's path in a `PATH`-style list of folders.
+pub(crate) fn find_in_path(search_path: &OsStr, name: &str) -> Option<PathBuf> {
+    env::split_paths(search_path)
         .map(|dir| dir.join(name))
         .find(|candidate| candidate.is_file())
 }

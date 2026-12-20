@@ -8,6 +8,8 @@ mod edit;
 mod propose_skill;
 mod read;
 mod read_document;
+#[cfg(unix)]
+mod send_message;
 mod web_fetch;
 pub mod web_search;
 mod write;
@@ -25,6 +27,8 @@ pub use edit::Edit;
 pub use propose_skill::ProposeSkill;
 pub use read::Read;
 pub use read_document::ReadDocument;
+#[cfg(unix)]
+pub use send_message::SendMessage;
 pub use web_fetch::WebFetch;
 pub use write::Write;
 
@@ -83,6 +87,12 @@ pub(crate) fn cut_to_limit(text: String, limit: usize, how_to_read_on: &str) -> 
         "{}\n[cut: {left_out} more characters. {how_to_read_on}]",
         &text[..cut_at]
     )
+}
+
+/// One shell word: the text in single quotes, with each `'` closed, escaped
+/// and reopened.
+pub(crate) fn shell_quote(text: &str) -> String {
+    format!("'{}'", text.replace('\'', r"'\''"))
 }
 
 /// A required string argument, or an error message for the model.

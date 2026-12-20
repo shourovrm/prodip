@@ -45,6 +45,7 @@ pub struct Config {
     pub permissions: PermissionsConfig,
     pub sandbox: SandboxConfig,
     pub limits: Limits,
+    pub git: GitConfig,
     /// MCP servers by name.
     pub mcp: BTreeMap<String, McpServerConfig>,
     /// Hook event, such as `"before-tool"`, to the commands it runs.
@@ -69,6 +70,7 @@ impl Default for Config {
             permissions: PermissionsConfig::default(),
             sandbox: SandboxConfig::default(),
             limits: Limits::default(),
+            git: GitConfig::default(),
             mcp: BTreeMap::new(),
             hooks: BTreeMap::new(),
         }
@@ -253,8 +255,11 @@ pub enum SearchService {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Mode {
-    /// Read-only calls run; anything else asks.
+    /// Every call runs except dangerous ones (see `dangerous.rs`) and those
+    /// an ask rule names, which ask.
     #[default]
+    Auto,
+    /// Read-only calls run; anything else asks.
     Default,
     /// File edits run; commands and network calls ask.
     AcceptEdits,
@@ -272,6 +277,10 @@ pub struct PermissionsConfig {
     pub allow: Vec<String>,
     pub ask: Vec<String>,
     pub deny: Vec<String>,
+    /// A model, such as `"typesafe/jev-1.14"`, asked through `OpenRouter`
+    /// whether an auto-mode command no rule classifies may run without
+    /// asking. Off when unset.
+    pub reviewer: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -319,6 +328,41 @@ impl Default for Limits {
             bash_timeout_secs: 120,
         }
     }
+}
+
+/// Checkpoints before changes, and commits after them.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct GitConfig {
+    /// Snapshot the project before the first change of each turn, for `/undo`.
+    pub checkpoints: bool,
+    /// After a turn that changed files in a git repository, commit those
+    /// files with a message from the background model.
+    pub auto_commit: bool,
+    pub commit_message: CommitStyle,
+}
+
+impl Default for GitConfig {
+    fn default() -> Self {
+        Self {
+            checkpoints: true,
+            auto_commit: false,
+            commit_message: CommitStyle::Medium,
+        }
+    }
+}
+
+/// How long an automatic commit message is.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CommitStyle {
+    /// A Conventional Commits prefix and a few words.
+    Concise,
+    /// One Conventional Commits line of at most 72 characters.
+    #[default]
+    Medium,
+    /// A subject line and two to five lines of body.
+    Large,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
@@ -525,7 +569,7 @@ mod tests {
     fn missing_files_give_the_defaults() {
         let config = Config::from_files(&[PathBuf::from("/nonexistent/config.toml")]).unwrap();
         assert_eq!(config.model, "qwen/qwen4-35b-a3b");
-        assert_eq!(config.permissions.mode, Mode::Default);
+        assert_eq!(config.permissions.mode, Mode::Auto);
         assert!(config.sandbox.enabled);
     }
 

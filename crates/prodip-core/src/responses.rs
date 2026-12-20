@@ -198,6 +198,7 @@ impl AnswerBuilder {
         Ok(Answer {
             message: Message::assistant(self.text, self.tool_calls),
             usage: self.usage,
+            provider: None,
         })
     }
 }
@@ -242,6 +243,7 @@ mod tests {
             tools: &[],
             options,
             routing,
+            sticky_provider: None,
         }
     }
 

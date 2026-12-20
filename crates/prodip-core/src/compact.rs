@@ -31,6 +31,21 @@ pub fn summary_message(summary: &str) -> Message {
     ))
 }
 
+const RESUME_NOTE: &str = "(The conversation above was compacted while you were working on \
+this request; continue it.)";
+
+/// The request a turn started with, repeated after a summary written in the
+/// middle of that turn, so the model goes on with it instead of asking what
+/// to do next.
+#[must_use]
+pub fn resumed_request(request: &Message) -> Message {
+    let mut resumed = request.clone();
+    resumed.parts.push(Part::Text {
+        text: format!("\n\n{RESUME_NOTE}"),
+    });
+    resumed
+}
+
 /// Whether a prompt of `prompt_tokens` filled `at_percent` of the window.
 #[must_use]
 pub fn is_due(prompt_tokens: u64, context_window: u64, at_percent: u8) -> bool {
@@ -99,6 +114,7 @@ pub async fn summarize(
         tools: &[],
         options: &ModelOptions::default(),
         routing,
+        sticky_provider: None,
     };
     let answer = client.chat(&request, |_| {}).await?;
     let text = answer.message.text();

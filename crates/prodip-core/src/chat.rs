@@ -22,6 +22,9 @@ pub struct ChatRequest<'a> {
     pub tools: &'a [Arc<dyn Tool>],
     pub options: &'a ModelOptions,
     pub routing: &'a OpenRouterConfig,
+    /// The upstream provider that served this model earlier in the session,
+    /// asked for first so its prompt cache is used (`OpenRouter` only).
+    pub sticky_provider: Option<&'a str>,
 }
 
 /// A piece of the answer, handed out while the stream runs.
@@ -36,6 +39,9 @@ pub enum Delta {
 pub struct Answer {
     pub message: Message,
     pub usage: Usage,
+    /// The upstream provider that served the answer, as `OpenRouter`
+    /// names it, such as `"DeepInfra"`.
+    pub provider: Option<String>,
 }
 
 impl Client {
@@ -93,7 +99,7 @@ pub fn request_body(request: &ChatRequest<'_>) -> Value {
 /// `OpenRouter`'s own options: provider routing, reasoning effort and
 /// prompt caching for Claude. Other providers would refuse them.
 pub fn add_openrouter_options(body: &mut Value, request: &ChatRequest<'_>) {
-    if let Some(provider) = provider_json(request.options, request.routing) {
+    if let Some(provider) = provider_json(request) {
         body["provider"] = provider;
     }
     if let Some(effort) = &request.options.reasoning_effort {
@@ -170,8 +176,11 @@ fn tool_json(tool: &dyn Tool) -> Value {
     })
 }
 
-/// Chosen providers replace the routing settings, as in Jonaki D-159.
-fn provider_json(options: &ModelOptions, routing: &OpenRouterConfig) -> Option<Value> {
+/// Chosen providers replace the routing settings, as in Jonaki D-159. A
+/// sticky provider is only tried first: the routing settings still hold
+/// and others may answer when it fails.
+fn provider_json(request: &ChatRequest<'_>) -> Option<Value> {
+    let (options, routing) = (request.options, request.routing);
     if !options.providers.is_empty() {
         return Some(json!({
             "order": options.providers,
@@ -179,6 +188,10 @@ fn provider_json(options: &ModelOptions, routing: &OpenRouterConfig) -> Option<V
         }));
     }
     let mut provider = serde_json::Map::new();
+    if let Some(sticky) = request.sticky_provider {
+        provider.insert("order".into(), json!([sticky]));
+        provider.insert("allow_fallbacks".into(), json!(true));
+    }
     if let Some(sort) = &routing.sort {
         provider.insert("sort".into(), json!(sort));
     }
@@ -197,6 +210,7 @@ struct AnswerBuilder {
     text: String,
     tool_calls: Vec<ToolCall>,
     usage: Usage,
+    provider: Option<String>,
 }
 
 impl AnswerBuilder {
@@ -230,6 +244,9 @@ impl AnswerBuilder {
         }
         if let Some(usage) = event.get("usage").filter(|usage| !usage.is_null()) {
             self.usage = parse_usage(usage);
+        }
+        if let Some(provider) = non_empty_str(event, "provider") {
+            self.provider = Some(provider.to_string());
         }
         let Some(delta) = event.pointer("/choices/0/delta") else {
             return Ok(None);
@@ -286,6 +303,7 @@ impl AnswerBuilder {
         Answer {
             message: Message::assistant(self.text, self.tool_calls),
             usage: self.usage,
+            provider: self.provider,
         }
     }
 }
@@ -297,7 +315,7 @@ fn non_empty_str<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
         .filter(|text| !text.is_empty())
 }
 
-fn parse_usage(usage: &Value) -> Usage {
+pub(crate) fn parse_usage(usage: &Value) -> Usage {
     let count = |pointer: &str| usage.pointer(pointer).and_then(Value::as_u64).unwrap_or(0);
     Usage {
         prompt_tokens: count("/prompt_tokens"),
@@ -336,6 +354,7 @@ mod tests {
             tools: &[],
             options,
             routing,
+            sticky_provider: None,
         }
     }
 

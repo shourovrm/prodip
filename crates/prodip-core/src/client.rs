@@ -130,6 +130,20 @@ impl Client {
             .context(format!("reading the answer of {path}"))
     }
 
+    /// `POST` to a full URL beside the API, such as `OpenRouter`'s
+    /// `/api/alpha/decisions`, with the same key; returns the JSON answer.
+    ///
+    /// # Errors
+    /// Fails on a network error, a non-2xx status (with the body in the
+    /// message) or an answer that is not JSON.
+    pub async fn post_json_to_url(&self, url: &str, body: &Value) -> Result<Value> {
+        let response = self.post_to_url(url, body).await?;
+        response
+            .json()
+            .await
+            .context(format!("reading the answer of {url}"))
+    }
+
     /// `GET <base_url><path>`, returning the JSON answer.
     ///
     /// # Errors
@@ -170,12 +184,16 @@ impl Client {
     /// Starts a POST and returns the response once its status is 2xx. The
     /// chat stream reads the body piece by piece from here.
     pub(crate) async fn post(&self, path: &str, body: &Value) -> Result<reqwest::Response> {
+        self.post_to_url(&self.url(path), body).await
+    }
+
+    async fn post_to_url(&self, url: &str, body: &Value) -> Result<reqwest::Response> {
         let request = self
             .http
-            .post(self.url(path))
+            .post(url)
             .bearer_auth(self.bearer().await?)
             .json(body);
-        self.check_status(request.send().await.context(format!("POST {path}"))?)
+        self.check_status(request.send().await.context(format!("POST {url}"))?)
             .await
     }
 

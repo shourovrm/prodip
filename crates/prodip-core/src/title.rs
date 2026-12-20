@@ -33,6 +33,7 @@ pub async fn generate(
         tools: &[],
         options: &ModelOptions::default(),
         routing,
+        sticky_provider: None,
     };
     let answer = client.chat(&request, |_| {}).await?;
     let text = clean(&answer.message.text());
