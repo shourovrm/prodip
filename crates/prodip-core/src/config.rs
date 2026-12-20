@@ -275,6 +275,10 @@ pub struct PermissionsConfig {
     pub allow: Vec<String>,
     pub ask: Vec<String>,
     pub deny: Vec<String>,
+    /// A model, such as `"typesafe/jev-1.14"`, asked through `OpenRouter`
+    /// whether an auto-mode command no rule classifies may run without
+    /// asking. Off when unset.
+    pub reviewer: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

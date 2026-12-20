@@ -28,6 +28,7 @@ pub mod prompt;
 pub mod providers;
 pub mod question;
 pub mod responses;
+pub mod reviewer;
 pub mod sandbox;
 pub mod session;
 pub mod sse;

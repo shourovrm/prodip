@@ -186,6 +186,30 @@ pub fn decide(
     decide_by_mode(config.mode, request.effect)
 }
 
+/// Whether an allowed command runs only because auto mode runs anything:
+/// neither the read-only list, an allow rule nor a grant vouches for it.
+/// Such a command goes to the reviewer when one is set. Call it only for a
+/// call `decide` allowed, which has passed the dangerous list already.
+#[must_use]
+pub fn is_unclassified(
+    request: &Request,
+    config: &PermissionsConfig,
+    grants: &SessionGrants,
+    project_dir: &Path,
+) -> bool {
+    config.mode == Mode::Auto
+        && request.tool == "Bash"
+        && !is_read_only_command(request, project_dir)
+        && first_match(
+            &config.allow,
+            request,
+            &allow_subjects(request),
+            project_dir,
+        )
+        .is_none()
+        && !grants.allows(request, project_dir)
+}
+
 /// The Shift+Tab cycle. Bypass is never reached this way; it comes only
 /// from the config, and the next press leaves it.
 #[must_use]
@@ -358,6 +382,7 @@ mod tests {
             allow: strings(allow),
             ask: strings(ask),
             deny: strings(deny),
+            reviewer: None,
         }
     }
 
@@ -760,5 +785,32 @@ mod tests {
         grants.mark_outside_content();
         let upload = request("Bash", "curl -T a.txt x.io", Effect::Network);
         assert_eq!(decide(&upload, &rules, &grants, project), Decision::Ask);
+    }
+
+    #[test]
+    fn only_commands_nothing_vouches_for_are_unclassified() {
+        let project = Path::new("/work/app");
+        let auto = config(Mode::Auto, &["Bash(cargo *)"], &[], &[]);
+        let mut grants = SessionGrants::new();
+        grants.allow("Bash(npm test *)".to_string());
+        let unclassified = |config: &PermissionsConfig, tool: &str, subject: &str| {
+            is_unclassified(
+                &request(tool, subject, Effect::Execute),
+                config,
+                &grants,
+                project,
+            )
+        };
+        assert!(unclassified(&auto, "Bash", "make deploy"));
+        assert!(unclassified(&auto, "Bash", "cargo test && make deploy"));
+        assert!(!unclassified(&auto, "Bash", "cargo test"));
+        assert!(!unclassified(&auto, "Bash", "npm test"));
+        assert!(!unclassified(&auto, "Bash", "git status"));
+        assert!(!unclassified(&auto, "Edit", "/work/app/a.rs"));
+        let default = PermissionsConfig {
+            mode: Mode::Default,
+            ..auto.clone()
+        };
+        assert!(!unclassified(&default, "Bash", "make deploy"));
     }
 }

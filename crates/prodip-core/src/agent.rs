@@ -13,11 +13,12 @@ use tokio::sync::{mpsc, oneshot};
 
 use crate::chat::{ChatRequest, Delta};
 use crate::client::Client;
-use crate::config::{self, Config, Mode, ModelOptions};
+use crate::config::{self, Config, Mode, ModelOptions, PermissionsConfig};
 use crate::message::{Message, Part, Role, ToolCall, Usage};
 use crate::permissions::{self, Decision, SessionGrants, Suggestion};
 use crate::plugins::hooks::{HookEvent, HookOutcome, Hooks};
 use crate::question::Question;
+use crate::reviewer::{self, Verdict};
 use crate::session::Session;
 use crate::tool::{Effect, Request, Tool, ToolContext, ToolOutput};
 use crate::tools::resolve_path;
@@ -428,10 +429,57 @@ impl Agent {
             &self.grants,
             &self.context.project_dir,
         ) {
+            Decision::Allow if self.needs_review(request, &permissions) => {
+                self.review(call, request, events).await
+            }
             Decision::Allow => Gate::Run,
             Decision::Deny(reason) => Gate::Refuse(ToolOutput::error(format!("Denied: {reason}"))),
             Decision::Ask => self.ask_user(call, request, events).await,
         }
+    }
+
+    fn needs_review(&self, request: &Request, permissions: &PermissionsConfig) -> bool {
+        permissions.reviewer.is_some()
+            && permissions::is_unclassified(
+                request,
+                permissions,
+                &self.grants,
+                &self.context.project_dir,
+            )
+    }
+
+    /// Runs the command when the reviewer calls it safe; asks the user when
+    /// it is risky or the reviewer failed, never running it unreviewed.
+    async fn review(&mut self, call: &ToolCall, request: &Request, events: &Events) -> Gate {
+        let model = self.config.permissions.reviewer.clone().unwrap_or_default();
+        let result = match self.openrouter_client() {
+            Ok(client) => {
+                reviewer::review(&client, &model, &request.subject, &self.context.project_dir).await
+            }
+            Err(error) => Err(error),
+        };
+        let notice = match result {
+            Ok(review) => {
+                if let Err(error) = self.add_usage(&model, review.usage) {
+                    events.send(Event::Notice(error.to_string())).ok();
+                }
+                if review.verdict == Verdict::Safe {
+                    return Gate::Run;
+                }
+                format!("The reviewer {model} finds this command risky.")
+            }
+            Err(error) => format!("The reviewer {model} failed, so this command asks: {error}"),
+        };
+        events.send(Event::Notice(notice)).ok();
+        self.ask_user(call, request, events).await
+    }
+
+    /// The conversation's client when it is `OpenRouter`'s, else a new one.
+    fn openrouter_client(&self) -> Result<Client> {
+        if self.client.is_openrouter() {
+            return Ok(self.client.clone());
+        }
+        Client::for_provider(crate::providers::OPENROUTER, &self.config)
     }
 
     async fn ask_user(&mut self, call: &ToolCall, request: &Request, events: &Events) -> Gate {
@@ -694,6 +742,61 @@ mod tests {
         let models: Vec<&String> = agent.usage_by_model.keys().collect();
         assert_eq!(models, ["m/x", crate::config::DEFAULT_MODEL]);
         std::fs::remove_dir_all(&project).unwrap();
+    }
+
+    /// Denies every permission request and returns the notices.
+    async fn deny_and_collect_notices(mut receiver: mpsc::UnboundedReceiver<Event>) -> Vec<String> {
+        let mut notices = Vec::new();
+        while let Some(event) = receiver.recv().await {
+            match event {
+                Event::PermissionNeeded { reply, .. } => reply.send(Approval::Deny).unwrap(),
+                Event::Notice(text) => notices.push(text),
+                _ => {}
+            }
+        }
+        notices
+    }
+
+    /// Runs `touch made` in auto mode with a reviewer whose probability of
+    /// "safe" is `safe`, denying any question; returns the notices and
+    /// whether the command ran.
+    async fn reviewed_touch(name: &str, safe: f64) -> (Vec<String>, bool) {
+        let project = temp_project(name);
+        let decision = json!({ "answers": { "safe": { "type": "noul", "noul": safe } } });
+        let (url, _seen) = crate::test_server::start(vec![
+            crate::test_server::Route::new(
+                "POST /v1/chat/completions",
+                200,
+                tool_call_stream("call_1", "bash", "{\"command\":\"touch made\"}"),
+            ),
+            crate::test_server::Route::new("POST /alpha/decisions", 200, decision.to_string()),
+        ])
+        .await;
+        let mut agent = agent_for(&format!("{url}/v1"), &project);
+        let mut config = Config::default();
+        config.permissions.reviewer = Some("typesafe/jev-1.14".into());
+        config.limits.max_steps = 1;
+        agent.config = Arc::new(config);
+        agent.mode = Mode::Auto;
+        let (sender, receiver) = mpsc::unbounded_channel();
+        let notices = tokio::spawn(deny_and_collect_notices(receiver));
+        agent.send(Message::user("make it"), &sender).await.unwrap();
+        drop(sender);
+        let ran = project.join("made").exists();
+        std::fs::remove_dir_all(&project).unwrap();
+        (notices.await.unwrap(), ran)
+    }
+
+    #[tokio::test]
+    async fn the_reviewer_lets_safe_commands_run_and_risky_ones_ask() {
+        let (_, ran) = reviewed_touch("review-safe", 0.95).await;
+        assert!(ran);
+        let (notices, ran) = reviewed_touch("review-risky", 0.1).await;
+        assert!(!ran);
+        assert!(
+            notices.iter().any(|notice| notice.contains("risky")),
+            "{notices:?}"
+        );
     }
 
     #[test]
