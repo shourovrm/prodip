@@ -14,6 +14,7 @@ use prodip_core::login;
 use prodip_core::providers::{self, PROVIDERS, Provider, SignIn};
 use tokio::sync::mpsc::UnboundedReceiver;
 
+use super::clipboard;
 use super::picker::{Picker, PickerItem};
 use super::transcript::Item;
 use super::view::{Purpose, Ui, Window};
@@ -191,14 +192,16 @@ pub async fn browser_sign_in(
         }
     };
     ui.transcript.push(Item::Notice(format!(
-        "Sign in to {} in your browser; Esc cancels. If no page opened, visit:\n{}",
+        "Sign in to {} in the browser that opened. Ctrl+X copies the address · Esc cancels\n{}",
         provider.name, sign_in.url
     )));
-    if let Err(error) = login::open_browser(&sign_in.url) {
+    let url = sign_in.url.clone();
+    if let Err(error) = login::open_browser(&url) {
         ui.transcript.push(Item::Error(error.to_string()));
     }
     ui.draw()?;
-    let Some(result) = wait_unless_cancelled(ui, terminal_events, sign_in.finish()).await? else {
+    let Some(result) = wait_unless_cancelled(ui, terminal_events, &url, sign_in.finish()).await?
+    else {
         ui.transcript
             .push(Item::Notice("Sign-in cancelled.".to_string()));
         return Ok(Next::Wait);
@@ -213,11 +216,13 @@ pub async fn browser_sign_in(
     }
 }
 
-/// The sign-in's result, or None when Esc or Ctrl+C came first. The screen
-/// follows resizes meanwhile.
+/// The sign-in's result, or None when Esc or Ctrl+C came first. Ctrl+X
+/// copies `url`, which the screen cannot let the terminal select; the
+/// screen follows resizes meanwhile.
 async fn wait_unless_cancelled(
     ui: &mut Ui,
     terminal_events: &mut UnboundedReceiver<TerminalEvent>,
+    url: &str,
     finish: impl Future<Output = prodip_core::Result<Credential>>,
 ) -> io::Result<Option<prodip_core::Result<Credential>>> {
     tokio::pin!(finish);
@@ -227,6 +232,9 @@ async fn wait_unless_cancelled(
             Some(terminal_event) = terminal_events.recv() => {
                 if cancels(&terminal_event) {
                     return Ok(None);
+                }
+                if is_control(&terminal_event, 'x') {
+                    copy_address(ui, url)?;
                 }
                 if let TerminalEvent::Resize(width, height) = terminal_event {
                     ui.size = (width, height);
@@ -239,11 +247,28 @@ async fn wait_unless_cancelled(
 }
 
 fn cancels(terminal_event: &TerminalEvent) -> bool {
+    let escape = matches!(terminal_event, TerminalEvent::Key(key)
+        if key.kind == KeyEventKind::Press && key.code == KeyCode::Esc);
+    escape || is_control(terminal_event, 'c')
+}
+
+fn is_control(terminal_event: &TerminalEvent, letter: char) -> bool {
     let TerminalEvent::Key(key) = terminal_event else {
         return false;
     };
-    let control_c = key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL);
-    key.kind == KeyEventKind::Press && (key.code == KeyCode::Esc || control_c)
+    key.kind == KeyEventKind::Press
+        && key.code == KeyCode::Char(letter)
+        && key.modifiers.contains(KeyModifiers::CONTROL)
+}
+
+fn copy_address(ui: &mut Ui, url: &str) -> io::Result<()> {
+    match clipboard::copy(url) {
+        Ok(()) => ui.flash("address copied"),
+        Err(error) => ui
+            .transcript
+            .push(Item::Error(format!("could not copy the address: {error}"))),
+    }
+    ui.draw()
 }
 
 /// Saves a new login, moves to its provider, and offers its models.
