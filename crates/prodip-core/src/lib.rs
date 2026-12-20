@@ -8,6 +8,7 @@ pub mod client;
 pub mod compact;
 pub mod config;
 pub mod credentials;
+pub mod dangerous;
 pub mod delegate;
 pub mod doctor;
 pub mod error;

@@ -253,8 +253,11 @@ pub enum SearchService {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Mode {
-    /// Read-only calls run; anything else asks.
+    /// Every call runs except dangerous ones (see `dangerous.rs`) and those
+    /// an ask rule names, which ask.
     #[default]
+    Auto,
+    /// Read-only calls run; anything else asks.
     Default,
     /// File edits run; commands and network calls ask.
     AcceptEdits,
@@ -525,7 +528,7 @@ mod tests {
     fn missing_files_give_the_defaults() {
         let config = Config::from_files(&[PathBuf::from("/nonexistent/config.toml")]).unwrap();
         assert_eq!(config.model, "qwen/qwen4-35b-a3b");
-        assert_eq!(config.permissions.mode, Mode::Default);
+        assert_eq!(config.permissions.mode, Mode::Auto);
         assert!(config.sandbox.enabled);
     }
 
