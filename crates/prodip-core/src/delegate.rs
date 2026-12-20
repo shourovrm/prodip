@@ -120,6 +120,8 @@ impl Delegate {
             last_prompt_tokens: 0,
             usage_by_model: BTreeMap::new(),
             routed_providers: BTreeMap::new(),
+            checkpoints: None,
+            turn_checkpoint: None,
         }
     }
 }

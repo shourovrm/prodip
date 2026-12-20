@@ -11,7 +11,9 @@ use std::time::SystemTime;
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
 
+use crate::auto_commit::{self, Changes};
 use crate::chat::{ChatRequest, Delta};
+use crate::checkpoints::Checkpoints;
 use crate::client::Client;
 use crate::config::{self, Config, Mode, ModelOptions, PermissionsConfig};
 use crate::message::{Message, Part, Role, ToolCall, Usage};
@@ -55,6 +57,12 @@ pub enum Event {
     },
     /// The session got a title.
     Title(String),
+    /// A checkpoint of the project was taken before the turn's first change;
+    /// `Checkpoints::restore` with this id puts the files back.
+    Checkpoint {
+        id: String,
+        label: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -92,6 +100,11 @@ pub struct Agent {
     /// answer this session; later calls ask for it first, so its prompt
     /// cache keeps working. See `routed_provider`.
     pub routed_providers: BTreeMap<String, String>,
+    /// Where checkpoints go; `None` when `git.checkpoints` and
+    /// `git.auto_commit` are both off, for a subagent, and after git failed.
+    pub checkpoints: Option<Checkpoints>,
+    /// The checkpoint taken in the current turn, if it changed anything yet.
+    pub turn_checkpoint: Option<String>,
 }
 
 /// How a run ended.
@@ -105,11 +118,19 @@ pub enum Outcome {
 }
 
 impl Agent {
-    /// Runs one user message to the end.
+    /// Runs one user message to the end, then commits what it changed when
+    /// `git.auto_commit` is on.
     ///
     /// # Errors
     /// Fails when the model cannot be reached or the session cannot be written.
     pub async fn send(&mut self, user_message: Message, events: &Events) -> Result<Outcome> {
+        self.turn_checkpoint = None;
+        let outcome = self.run_turn(user_message, events).await?;
+        self.commit_turn(events).await;
+        Ok(outcome)
+    }
+
+    async fn run_turn(&mut self, user_message: Message, events: &Events) -> Result<Outcome> {
         self.close_interrupted_calls()?;
         let payload = json!({ "event": "before-message", "prompt": user_message.text() });
         if let HookOutcome::Block { reason } = self
@@ -145,6 +166,68 @@ impl Agent {
             )))
             .ok();
         Ok(Outcome::StepLimit)
+    }
+
+    /// Takes the turn's checkpoint before its first edit or command. When
+    /// git fails, checkpoints stop for the session with one notice; the
+    /// turn goes on.
+    async fn checkpoint_before(&mut self, request: &Request, events: &Events) {
+        let changes_files = matches!(request.tool.as_str(), "Edit" | "Bash");
+        if !changes_files || self.turn_checkpoint.is_some() {
+            return;
+        }
+        let Some(checkpoints) = &self.checkpoints else {
+            return;
+        };
+        let label = format!(
+            "before {}: {}",
+            request.tool,
+            compact::cut(&request.subject, 60)
+        );
+        match checkpoints.take(&label).await {
+            Ok(id) => {
+                self.turn_checkpoint = Some(id.clone());
+                events.send(Event::Checkpoint { id, label }).ok();
+            }
+            Err(error) => {
+                self.checkpoints = None;
+                let notice = format!("Checkpoints are off for this session: {error}");
+                events.send(Event::Notice(notice)).ok();
+            }
+        }
+    }
+
+    /// Commits the files this turn changed, when `git.auto_commit` is on
+    /// and the project is a git repository. A failure is only a notice.
+    async fn commit_turn(&mut self, events: &Events) {
+        if !self.config.git.auto_commit {
+            return;
+        }
+        let (Some(checkpoints), Some(id)) = (&self.checkpoints, &self.turn_checkpoint) else {
+            return;
+        };
+        let model = self.background_model();
+        let result = async {
+            let files = checkpoints.changed_since(id).await?;
+            let diff = checkpoints.diff_since(id).await?;
+            let changes = Changes {
+                project_dir: &self.context.project_dir,
+                files: &files,
+                diff: &diff,
+                style: self.config.git.commit_message,
+            };
+            auto_commit::commit(&self.client, &model, &self.config.openrouter, &changes).await
+        }
+        .await;
+        let notice = match result {
+            Ok(None) => return,
+            Ok(Some(commit)) => {
+                self.add_usage(&model, commit.usage).ok();
+                format!("Committed {}: {}", commit.hash, commit.message)
+            }
+            Err(error) => format!("The turn's changes were not committed: {error}"),
+        };
+        events.send(Event::Notice(notice)).ok();
     }
 
     /// What follows an answer: the after-run hook and the session title.
@@ -412,6 +495,7 @@ impl Agent {
         {
             return CallResult::Ran(ToolOutput::error(format!("Blocked by a hook: {reason}")));
         }
+        self.checkpoint_before(&request, events).await;
         events.send(Event::ToolStarted(call.clone())).ok();
         let output = tool.run(arguments.clone(), &self.context).await;
         events
@@ -695,6 +779,8 @@ mod tests {
             last_prompt_tokens: 0,
             usage_by_model: BTreeMap::new(),
             routed_providers: BTreeMap::new(),
+            checkpoints: None,
+            turn_checkpoint: None,
         }
     }
 
@@ -781,13 +867,15 @@ mod tests {
         std::fs::remove_dir_all(&project).unwrap();
     }
 
-    /// Denies every permission request and returns the notices.
+    /// Denies every permission request and returns the notices, with
+    /// `checkpoint <label>` for each checkpoint.
     async fn deny_and_collect_notices(mut receiver: mpsc::UnboundedReceiver<Event>) -> Vec<String> {
         let mut notices = Vec::new();
         while let Some(event) = receiver.recv().await {
             match event {
                 Event::PermissionNeeded { reply, .. } => reply.send(Approval::Deny).unwrap(),
                 Event::Notice(text) => notices.push(text),
+                Event::Checkpoint { label, .. } => notices.push(format!("checkpoint {label}")),
                 _ => {}
             }
         }
@@ -906,6 +994,48 @@ mod tests {
         let (_, entries) = Session::open(&path).unwrap();
         assert_eq!(crate::session::messages_on_branch(&entries), agent.messages);
         std::fs::remove_dir_all(&project).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_turn_takes_one_checkpoint_and_commits_its_files() {
+        let project = temp_project("autocommit");
+        crate::git::init_test_repository(&project).await;
+        let url = serve_sequence(vec![
+            tool_call_stream("c1", "bash", "{\"command\":\"echo x > made.txt\"}"),
+            tool_call_stream("c2", "bash", "{\"command\":\"echo y >> made.txt\"}"),
+            text_stream("Done."),
+            text_stream("feat: add made.txt"),
+        ])
+        .await;
+        let mut agent = agent_for(&url, &project);
+        let mut config = Config::default();
+        config.git.auto_commit = true;
+        agent.config = Arc::new(config);
+        agent.mode = Mode::Auto;
+        let store = std::env::temp_dir().join(format!("prodip-agent-store-{}", std::process::id()));
+        agent.checkpoints = Some(Checkpoints::at(store.clone(), &project));
+        let (sender, receiver) = mpsc::unbounded_channel();
+        let notices = tokio::spawn(deny_and_collect_notices(receiver));
+        agent.send(Message::user("make it"), &sender).await.unwrap();
+        drop(sender);
+        let notices = notices.await.unwrap();
+        let checkpoints = notices
+            .iter()
+            .filter(|notice| notice.starts_with("checkpoint"))
+            .count();
+        assert_eq!(checkpoints, 1);
+        assert!(
+            notices
+                .iter()
+                .any(|notice| notice.contains("feat: add made.txt")),
+            "{notices:?}"
+        );
+        let log = crate::git::run(&project, &[], &["log", "--format=%s"])
+            .await
+            .unwrap();
+        assert_eq!(log.trim(), "feat: add made.txt");
+        std::fs::remove_dir_all(&project).unwrap();
+        std::fs::remove_dir_all(&store).unwrap();
     }
 
     #[test]

@@ -3,7 +3,9 @@
 
 pub mod account;
 pub mod agent;
+pub mod auto_commit;
 pub mod chat;
+pub mod checkpoints;
 pub mod client;
 pub mod compact;
 pub mod config;
@@ -12,6 +14,7 @@ pub mod dangerous;
 pub mod delegate;
 pub mod doctor;
 pub mod error;
+pub mod git;
 pub mod glob;
 pub mod highlight;
 pub mod images;
