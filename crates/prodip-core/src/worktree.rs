@@ -48,7 +48,12 @@ pub(crate) async fn create(
         base,
         repository,
     };
-    Ok((worktree, path.join(prefix.trim())))
+    // An empty prefix would leave a trailing slash on the path.
+    let inside = match prefix.trim() {
+        "" => path.to_path_buf(),
+        prefix => path.join(prefix),
+    };
+    Ok((worktree, inside))
 }
 
 /// Everything the subagent changed since the worktree began, new files

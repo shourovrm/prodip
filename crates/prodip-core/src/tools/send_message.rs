@@ -38,14 +38,18 @@ when the user asks you to coordinate with another session."
         })
     }
 
+    /// The subject names the session and the text, so the user sees what
+    /// would be sent before allowing it.
     fn request(&self, arguments: &Value) -> Request {
-        Request {
-            tool: "SendMessage".to_string(),
-            subject: arguments
-                .get("to")
+        let argument = |key| {
+            arguments
+                .get(key)
                 .and_then(Value::as_str)
                 .unwrap_or_default()
-                .to_string(),
+        };
+        Request {
+            tool: "SendMessage".to_string(),
+            subject: format!("{}: {}", argument("to"), argument("text")),
             effect: Effect::Network,
         }
     }

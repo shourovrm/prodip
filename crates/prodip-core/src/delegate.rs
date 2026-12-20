@@ -26,7 +26,8 @@ use crate::{Error, Result, git, paths};
 
 const SUBAGENT_PROMPT: &str = "You are a subagent of Prodip, a coding agent. Do the task you are \
 given with the tools, then answer with what the main agent needs: findings, file paths and line \
-numbers, or what you changed. Be brief; your answer is all the main agent sees.";
+numbers, or what you changed. Be brief; your answer is all the main agent sees. Work only inside \
+the project folder below, and do not commit: the user reviews your changes.";
 
 /// Subagent types meant only to look around; they work in the project itself.
 const LOOKING_KINDS: &[&str] = &["explore"];
@@ -101,6 +102,8 @@ impl Delegate {
         let id = short_id()?;
         let name = branch_safe(kind);
         let (worktree, project_dir) = place_for(kind, &name, &id, &context.project_dir).await?;
+        let task = in_place(task, &context.project_dir, &project_dir);
+        let task = task.as_str();
         let (sender, receiver) = mpsc::unbounded_channel();
         // Questions reach the user through `forward_events` when the main
         // agent has a user to ask.
@@ -120,6 +123,9 @@ impl Delegate {
             .ok();
         let forwarding = tokio::spawn(forward_events(receiver, id.clone(), self.events.clone()));
         let result = subagent.send(Message::user(task), &sender).await;
+        // The forwarding ends once every sender is gone, the one in the
+        // subagent's tool context included.
+        subagent.context.events = None;
         drop(sender);
         forwarding.await.ok();
         let worktree = keep_if_changed(worktree).await?;
@@ -167,6 +173,16 @@ impl Delegate {
             inbox: Inbox::default(),
         }
     }
+}
+
+/// The task with paths into the project pointing at `folder` instead. The
+/// main agent often names files by their absolute path; in a worktree those
+/// must lead to the worktree's copy, or the edits would bypass it.
+fn in_place(task: &str, project_dir: &Path, folder: &Path) -> String {
+    task.replace(
+        &project_dir.display().to_string(),
+        &folder.display().to_string(),
+    )
 }
 
 /// Where the subagent works: a new worktree on `agent/<name>-<id>` for a
@@ -231,7 +247,8 @@ fn answer_for_model(messages: &[Message], worktree: Option<&Worktree>) -> String
         let _ = write!(
             answer,
             "\n\n(The subagent worked in the git worktree {} on branch {}. Its changes are not in \
-             the project yet: the user chooses whether to merge them.)",
+             the project yet. When this turn ends, Prodip shows them to the user, who merges or \
+             discards them; do not redo the change or retry the task.)",
             worktree.path.display(),
             worktree.branch
         );
@@ -284,6 +301,19 @@ mod tests {
     use crate::config::SandboxConfig;
     use crate::test_server::serve_sequence;
 
+    #[test]
+    fn paths_in_the_task_lead_into_the_worktree() {
+        let task = in_place(
+            "Edit /work/app/src/main.rs and /work/app/README.md",
+            Path::new("/work/app"),
+            Path::new("/data/worktrees/general-1a2b3c"),
+        );
+        assert_eq!(
+            task,
+            "Edit /data/worktrees/general-1a2b3c/src/main.rs and /data/worktrees/general-1a2b3c/README.md"
+        );
+    }
+
     fn stream(delta: &Value) -> String {
         let fragment = json!({ "choices": [{ "delta": delta }] });
         format!("data: {fragment}\n\ndata: [DONE]\n\n")
@@ -313,14 +343,16 @@ mod tests {
                 enabled: false,
                 ..SandboxConfig::default()
             },
-            events: None,
+            // As on screen: a channel the subagent's questions can go to.
+            events: Some(mpsc::unbounded_channel().0),
         };
-        let output = delegate
-            .run(
-                json!({ "task": "write new.txt", "type": "general" }),
-                &context,
-            )
-            .await;
+        let run = delegate.run(
+            json!({ "task": "write new.txt", "type": "general" }),
+            &context,
+        );
+        let output = tokio::time::timeout(std::time::Duration::from_secs(10), run)
+            .await
+            .expect("the delegate returned");
         assert!(output.text.starts_with("Wrote it."), "{}", output.text);
         drop(delegate);
         let mut events = Vec::new();

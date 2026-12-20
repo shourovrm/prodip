@@ -176,6 +176,10 @@ impl Checkpoints {
 
     async fn prepare_store(&self) -> Result<()> {
         if !self.store.exists() {
+            // git makes the store itself but not the folders above it, which
+            // a fresh data folder does not have yet.
+            std::fs::create_dir_all(&self.store)
+                .context(format!("creating {}", self.store.display()))?;
             self.git(&["init", "--quiet"]).await?;
         }
         let exclude = self.project_dir.join(".git/info/exclude");
@@ -333,7 +337,7 @@ mod tests {
         let dir = temp("changes");
         let project = dir.join("project");
         fs::write(project.join("a.txt"), "one").unwrap();
-        let checkpoints = Checkpoints::at(dir.join("store"), &project);
+        let checkpoints = Checkpoints::at(dir.join("data/checkpoints/store"), &project);
         assert!(checkpoints.undo().await.is_err());
         let id = checkpoints.take("before Bash: make").await.unwrap();
         fs::write(project.join("b.txt"), "two").unwrap();
