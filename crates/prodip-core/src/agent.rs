@@ -119,22 +119,19 @@ impl Agent {
             return Ok(Outcome::Blocked(reason));
         }
         self.compact_if_due(events).await?;
-        self.record(with_date(user_message))?;
+        let request = with_date(user_message);
+        self.record(request.clone())?;
         for step in 0..self.config.limits.max_steps {
-            if step > 0 {
-                self.compact_if_due(events).await?;
+            // The summary stands for the whole turn so far, but the model
+            // needs the request itself to go on with it.
+            if step > 0 && self.compact_if_due(events).await? {
+                self.record(compact::resumed_request(&request))?;
             }
             let answer = self.ask_model(events).await?;
             let calls = answer.tool_calls.clone();
             self.record(answer)?;
             if calls.is_empty() {
-                self.run_hook(
-                    HookEvent::AfterRun,
-                    &json!({ "event": "after-run" }),
-                    events,
-                )
-                .await;
-                self.name_session(events).await;
+                self.finish_run(events).await;
                 return Ok(Outcome::Answered);
             }
             if self.run_calls(&calls, events).await? == Outcome::Denied {
@@ -148,6 +145,17 @@ impl Agent {
             )))
             .ok();
         Ok(Outcome::StepLimit)
+    }
+
+    /// What follows an answer: the after-run hook and the session title.
+    async fn finish_run(&mut self, events: &Events) {
+        self.run_hook(
+            HookEvent::AfterRun,
+            &json!({ "event": "after-run" }),
+            events,
+        )
+        .await;
+        self.name_session(events).await;
     }
 
     /// Replaces the conversation with a summary written by the background
@@ -175,22 +183,25 @@ impl Agent {
         Ok(())
     }
 
-    async fn compact_if_due(&mut self, events: &Events) -> Result<()> {
+    /// Compacts when the last prompt filled the configured share of the
+    /// window; returns whether it did.
+    async fn compact_if_due(&mut self, events: &Events) -> Result<bool> {
         let settings = &self.config.compact;
         if !settings.auto || self.last_prompt_tokens == 0 {
-            return Ok(());
+            return Ok(false);
         }
         let at_percent = settings.at_percent;
         let window = self.context_window(events).await;
         if !compact::is_due(self.last_prompt_tokens, window, at_percent) {
-            return Ok(());
+            return Ok(false);
         }
         events
             .send(Event::Notice(format!(
                 "Compacting: the prompt filled {at_percent}% of the context window."
             )))
             .ok();
-        self.compact(None, events).await
+        self.compact(None, events).await?;
+        Ok(true)
     }
 
     /// The configured window, else the one `OpenRouter` gives, read once.
@@ -863,6 +874,38 @@ mod tests {
         let (bodies, routed) = two_turn_bodies(chosen).await;
         assert!(bodies[1].contains(r#""order":["groq"]"#));
         assert_eq!(routed, None);
+    }
+
+    #[tokio::test]
+    async fn compaction_in_the_middle_of_a_turn_keeps_the_request() {
+        let project = temp_project("compact");
+        let big_prompt = json!({ "choices": [{ "delta": { "tool_calls": [{ "index": 0, "id": "c1", "function": { "name": "nothing", "arguments": "{}" } }] } }], "usage": { "prompt_tokens": 900 } });
+        let (url, seen) = crate::test_server::serve_sequence_seen(vec![
+            format!("data: {big_prompt}\n\ndata: [DONE]\n\n"),
+            text_stream("SUMMARY OF THE WORK"),
+            text_stream("Fixed."),
+        ])
+        .await;
+        let mut agent = agent_for(&url, &project);
+        let mut config = Config::default();
+        config.compact.context_window = Some(1_000);
+        agent.config = Arc::new(config);
+        agent.session = Some(Session::create(&project.join("sessions"), &project, "m/x").unwrap());
+        let (sender, _receiver) = mpsc::unbounded_channel();
+        agent
+            .send(Message::user("fix the parser bug"), &sender)
+            .await
+            .unwrap();
+        let last_body = seen.lock().unwrap()[2].clone();
+        let summary_at = last_body.find("SUMMARY OF THE WORK").unwrap();
+        let request_at = last_body.rfind("fix the parser bug").unwrap();
+        assert!(summary_at < request_at, "{last_body}");
+        assert!(last_body.contains("compacted while you were working on this request"));
+        assert_eq!(agent.messages.len(), 3);
+        let path = agent.session.as_ref().unwrap().path().to_path_buf();
+        let (_, entries) = Session::open(&path).unwrap();
+        assert_eq!(crate::session::messages_on_branch(&entries), agent.messages);
+        std::fs::remove_dir_all(&project).unwrap();
     }
 
     #[test]

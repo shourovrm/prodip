@@ -102,11 +102,19 @@ async fn answer(mut stream: TcpStream, routes: &[Route], seen: &Seen) {
 /// Answers successive requests with successive bodies, as an SSE stream:
 /// the first request gets `bodies[0]`, the second `bodies[1]`, and so on.
 pub async fn serve_sequence(bodies: Vec<String>) -> String {
+    serve_sequence_seen(bodies).await.0
+}
+
+/// [`serve_sequence`], also recording each request's body.
+pub async fn serve_sequence_seen(bodies: Vec<String>) -> (String, Seen) {
     let (listener, address) = bind().await;
+    let seen: Seen = Arc::default();
+    let recorder = Arc::clone(&seen);
     tokio::spawn(async move {
         for body in bodies {
             let (mut stream, _) = listener.accept().await.unwrap();
-            read_request(&mut stream).await;
+            let (_, request_body) = read_request(&mut stream).await;
+            recorder.lock().unwrap().push(request_body);
             let reply = format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                 body.len()
@@ -115,7 +123,7 @@ pub async fn serve_sequence(bodies: Vec<String>) -> String {
             stream.shutdown().await.unwrap();
         }
     });
-    address
+    (address, seen)
 }
 
 async fn read_request(stream: &mut TcpStream) -> (String, String) {
