@@ -41,26 +41,49 @@ pub async fn all(client: &Client) -> Result<Vec<ModelInfo>> {
     Ok(parse(&answer))
 }
 
-/// The ids another provider lists at `GET /models`. They come without
-/// prices or context windows, which stay 0.
+/// The models another provider lists at `GET /models`, without prices.
 async fn listed(client: &Client) -> Result<Vec<ModelInfo>> {
     let answer = client.get_json("/models").await?;
-    let models = answer["data"]
-        .as_array()
-        .context(format!("{} sent no model list", client.provider().name))?;
-    let mut listed = Vec::new();
-    for id in models.iter().filter_map(|model| model["id"].as_str()) {
-        listed.push(ModelInfo {
-            id: id.to_string(),
-            name: id.to_string(),
-            context_length: 0,
-            prompt_price: 0.0,
-            completion_price: 0.0,
-            supports_tools: true,
-            supports_images: false,
-        });
+    parse_listed(&answer).context(format!("{} sent no model list", client.provider().name))
+}
+
+/// Most providers answer `{"data": [{"id": …}]}`, with ids only. `OpenAI`'s
+/// sign-in answers as it does for Codex CLI: `{"models": [{"slug": …}]}`
+/// with names and context windows, and models marked `hide` that Codex
+/// does not offer either.
+fn parse_listed(answer: &Value) -> Option<Vec<ModelInfo>> {
+    if let Some(models) = answer["data"].as_array() {
+        let ids = models.iter().filter_map(|model| model["id"].as_str());
+        return Some(ids.map(|id| listed_model(id, id, 0, false)).collect());
     }
-    Ok(listed)
+    let mut listed = Vec::new();
+    for model in answer["models"].as_array()? {
+        let Some(slug) = model["slug"].as_str() else {
+            continue;
+        };
+        if model["visibility"] == "hide" {
+            continue;
+        }
+        let name = model["display_name"].as_str().unwrap_or(slug);
+        let context = model["context_window"].as_u64().unwrap_or(0);
+        let images = model["input_modalities"]
+            .as_array()
+            .is_some_and(|kinds| kinds.iter().any(|kind| kind == "image"));
+        listed.push(listed_model(slug, name, context, images));
+    }
+    Some(listed)
+}
+
+fn listed_model(id: &str, name: &str, context_length: u64, supports_images: bool) -> ModelInfo {
+    ModelInfo {
+        id: id.to_string(),
+        name: name.to_string(),
+        context_length,
+        prompt_price: 0.0,
+        completion_price: 0.0,
+        supports_tools: true,
+        supports_images,
+    }
 }
 
 /// The `GET /models` answer, from `cache` when fresh, else fetched and saved.
@@ -136,6 +159,24 @@ fn per_million(price: &Value) -> f64 {
 mod tests {
     use super::*;
     use crate::test_server::{Route, start};
+
+    #[test]
+    fn the_openai_sign_in_list_gives_names_and_windows_without_hidden_models() {
+        let answer = serde_json::json!({ "models": [
+            { "slug": "gpt-6-luna", "display_name": "GPT-6-Luna", "context_window": 272_000,
+              "input_modalities": ["text", "image"], "visibility": "list" },
+            { "slug": "codex-auto-review", "visibility": "hide" },
+        ] });
+        let listed = parse_listed(&answer).unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(
+            (listed[0].id.as_str(), listed[0].name.as_str()),
+            ("gpt-6-luna", "GPT-6-Luna")
+        );
+        assert_eq!(listed[0].context_length, 272_000);
+        assert!(listed[0].supports_images);
+        assert!(parse_listed(&serde_json::json!({ "error": "no" })).is_none());
+    }
 
     const ANSWER: &str = r#"{"data":[{"id":"qwen/q","name":"Qwen Q","context_length":262144,
         "pricing":{"prompt":"0.0000003","completion":"0.0000012"},
