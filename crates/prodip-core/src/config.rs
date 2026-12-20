@@ -21,7 +21,10 @@ pub const DEFAULT_MODEL: &str = "qwen/qwen4-35b-a3b";
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
-    /// The `OpenRouter` model id for the conversation.
+    /// The provider the conversation goes to, by its id in `providers.rs`,
+    /// such as `"openrouter"` or `"openai"`.
+    pub provider: String,
+    /// The model id for the conversation, as the provider names it.
     pub model: String,
     /// A cheap model for session titles and compaction summaries.
     pub background_model: String,
@@ -51,6 +54,7 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
+            provider: crate::providers::OPENROUTER.to_string(),
             model: DEFAULT_MODEL.to_string(),
             background_model: DEFAULT_MODEL.to_string(),
             scoped_models: vec![DEFAULT_MODEL.to_string()],

@@ -16,6 +16,9 @@ pub const BUILT_IN: &[(&str, &str)] = &[
     ("shortcuts", "the keyboard shortcuts"),
     ("model", "choose from your scoped models, or /model <id>"),
     ("scoped-models", "pin the models /model and Ctrl+P offer"),
+    ("login", "sign in to a provider: browser or API key"),
+    ("logout", "forget a saved login"),
+    ("provider", "switch to a provider you have a key for"),
     ("mode", "cycle the permission mode (also Shift+Tab)"),
     ("config", "settings: models, auto-compact, footer, sandbox"),
     (

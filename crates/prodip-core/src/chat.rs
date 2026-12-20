@@ -1,4 +1,6 @@
-//! One streamed chat completion through `OpenRouter`'s OpenAI-compatible API.
+//! One streamed chat completion in the OpenAI-compatible format that
+//! `OpenRouter` and most providers speak; providers on the Responses API
+//! are handed to `responses.rs`.
 //! Text and reasoning arrive piece by piece and are handed to a callback as
 //! they come; tool calls arrive in fragments and are put together here.
 
@@ -6,9 +8,10 @@ use std::sync::Arc;
 
 use serde_json::{Value, json};
 
+use crate::client::Client;
 use crate::config::{ModelOptions, OpenRouterConfig};
 use crate::message::{Message, Part, Role, ToolCall, Usage};
-use crate::openrouter::Client;
+use crate::providers::Api;
 use crate::sse::SseLines;
 use crate::tool::Tool;
 use crate::{Context, Error, Result};
@@ -45,9 +48,14 @@ impl Client {
         request: &ChatRequest<'_>,
         mut on_delta: impl FnMut(Delta) + Send,
     ) -> Result<Answer> {
-        let mut response = self
-            .post("/chat/completions", &request_body(request))
-            .await?;
+        if self.provider().api == Api::Responses {
+            return crate::responses::chat(self, request, on_delta).await;
+        }
+        let mut body = request_body(request);
+        if self.is_openrouter() {
+            add_openrouter_options(&mut body, request);
+        }
+        let mut response = self.post("/chat/completions", &body).await?;
         let mut lines = SseLines::default();
         let mut answer = AnswerBuilder::default();
         while let Some(chunk) = response
@@ -63,12 +71,14 @@ impl Client {
     }
 }
 
-/// The JSON body of a chat request.
+/// The JSON body of a chat request, as every provider takes it. The usage
+/// in the last chunk is asked for; `OpenRouter` sends it anyway.
 pub fn request_body(request: &ChatRequest<'_>) -> Value {
     let mut body = json!({
         "model": request.model,
         "messages": request.messages.iter().map(message_json).collect::<Vec<_>>(),
         "stream": true,
+        "stream_options": { "include_usage": true },
     });
     if !request.tools.is_empty() {
         body["tools"] = request
@@ -77,6 +87,12 @@ pub fn request_body(request: &ChatRequest<'_>) -> Value {
             .map(|tool| tool_json(tool.as_ref()))
             .collect();
     }
+    body
+}
+
+/// `OpenRouter`'s own options: provider routing, reasoning effort and
+/// prompt caching for Claude. Other providers would refuse them.
+pub fn add_openrouter_options(body: &mut Value, request: &ChatRequest<'_>) {
     if let Some(provider) = provider_json(request.options, request.routing) {
         body["provider"] = provider;
     }
@@ -88,7 +104,6 @@ pub fn request_body(request: &ChatRequest<'_>) -> Value {
     if request.model.starts_with("anthropic/") {
         body["cache_control"] = json!({ "type": "ephemeral" });
     }
-    body
 }
 
 fn message_json(message: &Message) -> Value {
@@ -224,7 +239,10 @@ impl AnswerBuilder {
                 self.add_tool_call_fragment(call);
             }
         }
-        if let Some(reasoning) = non_empty_str(delta, "reasoning") {
+        // OpenRouter names it reasoning; DeepSeek and others reasoning_content.
+        let reasoning =
+            non_empty_str(delta, "reasoning").or_else(|| non_empty_str(delta, "reasoning_content"));
+        if let Some(reasoning) = reasoning {
             return Ok(Some(Delta::Reasoning(reasoning.to_string())));
         }
         if let Some(text) = non_empty_str(delta, "content") {
@@ -380,7 +398,9 @@ mod tests {
             sort: Some("price".into()),
             ..OpenRouterConfig::default()
         };
-        let body = request_body(&request_with("anthropic/claude-x", &[], &options, &routing));
+        let request = request_with("anthropic/claude-x", &[], &options, &routing);
+        let mut body = request_body(&request);
+        add_openrouter_options(&mut body, &request);
         assert_eq!(
             body["provider"],
             json!({ "order": ["deepinfra/fp4"], "allow_fallbacks": false })

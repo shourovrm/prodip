@@ -12,9 +12,9 @@ use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
 
 use crate::chat::{ChatRequest, Delta};
+use crate::client::Client;
 use crate::config::{self, Config, Mode, ModelOptions};
 use crate::message::{Message, Part, Role, ToolCall, Usage};
-use crate::openrouter::Client;
 use crate::permissions::{self, Decision, SessionGrants, Suggestion};
 use crate::plugins::hooks::{HookEvent, HookOutcome, Hooks};
 use crate::question::Question;
@@ -156,7 +156,7 @@ impl Agent {
         if self.messages.is_empty() {
             return Err(Error::new("nothing to compact yet"));
         }
-        let model = self.config.background_model.clone();
+        let model = self.background_model();
         let request = compact::summary_request(&self.messages, focus);
         let summary =
             compact::summarize(&self.client, &model, &self.config.openrouter, &request).await?;
@@ -223,7 +223,7 @@ impl Agent {
     }
 
     async fn write_title(&mut self) -> Result<String> {
-        let model = self.config.background_model.clone();
+        let model = self.background_model();
         let exchange = first_exchange(&self.messages);
         let title =
             title::generate(&self.client, &model, &self.config.openrouter, &exchange).await?;
@@ -232,6 +232,15 @@ impl Agent {
             session.set_title(&title.text)?;
         }
         Ok(title.text)
+    }
+
+    /// The model for titles and summaries: the background model on
+    /// `OpenRouter`, whose ids it names, else the conversation's own model.
+    fn background_model(&self) -> String {
+        if self.client.is_openrouter() {
+            return self.config.background_model.clone();
+        }
+        self.model.clone()
     }
 
     /// Counts a model call for `/cost` and saves it to the session.

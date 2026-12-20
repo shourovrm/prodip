@@ -16,8 +16,8 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use serde_json::{Value, json};
 
+use crate::client::Client;
 use crate::config::MediaConfig;
-use crate::openrouter::Client;
 use crate::tool::{BoxFuture, Effect, Request, Tool, ToolContext, ToolOutput};
 use crate::{Context, Error, Result};
 

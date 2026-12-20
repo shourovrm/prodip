@@ -1,6 +1,7 @@
-//! The models `OpenRouter` offers, for `/scoped-models`. The list is
-//! cached for a day in `<data_dir>/models.json`, because it is large and
-//! changes slowly.
+//! The models a provider offers, for `/model` and `/scoped-models`.
+//! `OpenRouter`'s list is cached for a day in `<data_dir>/models.json`,
+//! because it is large and changes slowly; other providers' short lists are
+//! fetched each time.
 
 use std::fs;
 use std::path::Path;
@@ -8,7 +9,7 @@ use std::time::Duration;
 
 use serde_json::Value;
 
-use crate::openrouter::Client;
+use crate::client::Client;
 use crate::{Context, Result, paths};
 
 const CACHE_AGE: Duration = Duration::from_hours(24);
@@ -32,9 +33,34 @@ pub struct ModelInfo {
 /// Fails when the cache cannot be read or written, or `OpenRouter` cannot
 /// be reached when the cache is stale.
 pub async fn all(client: &Client) -> Result<Vec<ModelInfo>> {
+    if !client.is_openrouter() {
+        return listed(client).await;
+    }
     let cache = paths::data_dir()?.join("models.json");
     let answer = cached_answer(client, &cache).await?;
     Ok(parse(&answer))
+}
+
+/// The ids another provider lists at `GET /models`. They come without
+/// prices or context windows, which stay 0.
+async fn listed(client: &Client) -> Result<Vec<ModelInfo>> {
+    let answer = client.get_json("/models").await?;
+    let models = answer["data"]
+        .as_array()
+        .context(format!("{} sent no model list", client.provider().name))?;
+    let mut listed = Vec::new();
+    for id in models.iter().filter_map(|model| model["id"].as_str()) {
+        listed.push(ModelInfo {
+            id: id.to_string(),
+            name: id.to_string(),
+            context_length: 0,
+            prompt_price: 0.0,
+            completion_price: 0.0,
+            supports_tools: true,
+            supports_images: false,
+        });
+    }
+    Ok(listed)
 }
 
 /// The `GET /models` answer, from `cache` when fresh, else fetched and saved.

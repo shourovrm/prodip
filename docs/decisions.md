@@ -355,3 +355,37 @@ amendment does. It replaces the build-with-exa skill.
   the language the user asked for, else in the language of this message."
   Qwen drifted into Chinese after tool calls in 2 of 2 runs without it and
   0 of 2 with it; "always answer in Bangla" still held.
+
+## D-024 · 2026-12-20 · Logins and providers beyond OpenRouter
+
+Changes D-002's "OpenRouter only for now".
+
+- `/login` lists 24 providers (`providers.rs`). OpenRouter and OpenAI sign in
+  in the browser; the rest take a pasted API key, shown as dots. Logins are
+  saved in `<data_dir>/credentials.json`, mode 0600. A saved login wins over
+  the provider's environment variable. `/logout` forgets one; `/provider`
+  switches to any provider with a login or a key in the environment.
+- Browser sign-in is OAuth with PKCE and a one-shot server on 127.0.0.1;
+  Esc cancels the wait. OpenRouter hands back a normal API key. OpenAI uses
+  "Sign in with ChatGPT" for third-party agents: the public client id
+  `dynamic_agent_client`, the agent name "Prodip" and a random id for this
+  installation; its tokens last about an hour and are renewed on use.
+  Codex CLI's own client id and the Claude Pro/Max sign-in, which pretends
+  to be Claude Code, were left out on purpose.
+- OpenAI's sign-in tokens reach only the Responses API, so `responses.rs`
+  speaks it (Meta uses it too); every other provider uses chat completions.
+  OpenRouter's routing, reasoning and cache options go to OpenRouter only.
+- The switch lasts for the session, as `/model` does; `provider` in
+  config.toml sets the one a session starts with. On other providers the
+  footer shows no balance, `/cost` shows tokens without prices (they send
+  none), automatic compaction needs `compact.context_window`, and titles and
+  summaries use the conversation's model. Scoped models, the background
+  model and the media tools stay OpenRouter's; the media tools need an
+  OpenRouter key whichever provider is in use. Subagents keep the client
+  they started with.
+- `aws-lc-rs` is now named in prodip-core for SHA-256 and random bytes. It
+  was already compiled in as rustls's crypto, so the binary gains no crate.
+- Not yet tried with a real account: the OpenAI sign-in (it needs the
+  user's browser) and the API-key providers, whose addresses come from
+  their documentation. The Responses client was tried through OpenRouter's
+  copy of that API, with a tool call and its result.

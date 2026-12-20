@@ -17,7 +17,7 @@ use super::keys::{self, Action};
 use super::question::Progress;
 use super::transcript::Item;
 use super::view::{Purpose, Selection, Ui, Window};
-use super::{App, Next, clipboard, slash};
+use super::{App, Next, clipboard, login, slash};
 
 const WHEEL_LINES: usize = 3;
 
@@ -52,7 +52,10 @@ pub fn on_idle_event(
 fn on_screen_event(ui: &mut Ui, terminal_event: TerminalEvent) {
     match terminal_event {
         TerminalEvent::Mouse(mouse) => on_mouse(ui, mouse),
-        TerminalEvent::Paste(text) => ui.editor.insert(&text.replace('\r', "\n")),
+        TerminalEvent::Paste(text) => match &mut ui.window {
+            Some(Window::KeyEntry { key, .. }) => key.push_str(text.trim()),
+            _ => ui.editor.insert(&text.replace('\r', "\n")),
+        },
         TerminalEvent::Resize(width, height) => {
             ui.size = (width, height);
             ui.screen.invalidate();
@@ -192,6 +195,9 @@ fn on_window_key(app: &mut App, ui: &mut Ui, action: Action) -> Next {
         ui.window = None;
         return Next::Wait;
     }
+    if matches!(window, Window::KeyEntry { .. }) {
+        return on_key_entry_key(app, ui, action);
+    }
     match window {
         Window::Picker(picker, _) => match action {
             Action::HistoryBack => picker.up(),
@@ -214,6 +220,37 @@ fn on_window_key(app: &mut App, ui: &mut Ui, action: Action) -> Next {
             Action::HistoryForward | Action::PageDown => *scroll += 1,
             _ => {}
         },
+        Window::KeyEntry { .. } => {}
+    }
+    Next::Wait
+}
+
+/// Typing, Backspace and Ctrl+V edit the key; Enter saves it.
+fn on_key_entry_key(app: &mut App, ui: &mut Ui, action: Action) -> Next {
+    if action == Action::Submit {
+        return login::save_key(app, ui);
+    }
+    let pasted = if action == Action::Paste {
+        match clipboard::text() {
+            Ok(text) => Some(text),
+            Err(reason) => {
+                ui.flash(&reason);
+                return Next::Wait;
+            }
+        }
+    } else {
+        None
+    };
+    let Some(Window::KeyEntry { key, .. }) = &mut ui.window else {
+        return Next::Wait;
+    };
+    match action {
+        Action::Insert(character) => key.push(character),
+        Action::Backspace => {
+            key.pop();
+        }
+        Action::Paste => key.push_str(pasted.unwrap_or_default().trim()),
+        _ => {}
     }
     Next::Wait
 }

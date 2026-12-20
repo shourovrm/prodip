@@ -2,9 +2,9 @@
 //! background model names the session in a few words for the session list.
 
 use crate::chat::ChatRequest;
+use crate::client::Client;
 use crate::config::{ModelOptions, OpenRouterConfig};
 use crate::message::{Message, Usage};
-use crate::openrouter::Client;
 use crate::{Error, Result};
 
 const TITLE_PROMPT: &str = "Write a title of 3 to 6 words for the conversation below. Answer \

@@ -6,13 +6,14 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use prodip_core::agent::{Agent, Events};
+use prodip_core::client::Client;
 use prodip_core::config::{self, Config};
 use prodip_core::delegate::Delegate;
-use prodip_core::openrouter::Client;
 use prodip_core::permissions::SessionGrants;
 use prodip_core::plugins::commands::{self, Command};
 use prodip_core::plugins::hooks::Hooks;
 use prodip_core::plugins::{self, Plugin, mcp, skills};
+use prodip_core::providers::OPENROUTER;
 use prodip_core::session::{self, Session};
 use prodip_core::tool::{Tool, ToolContext};
 use prodip_core::tools::web_search::WebSearch;
@@ -44,7 +45,7 @@ pub async fn start(
     choice: SessionChoice,
 ) -> Result<Setup> {
     let config = Arc::new(Config::load(project_dir, trusted)?);
-    let client = Client::new(&config.openrouter)?;
+    let client = Client::new(&config)?;
     let plugins = plugins::discover(&plugins::user_plugins_dir()?, project_dir, trusted)?;
     let hooks = Arc::new(Hooks::load(&config.hooks, &plugins)?);
     let (mut tools, notices) = collect_tools(&config, &client, &plugins).await?;
@@ -123,7 +124,9 @@ fn system_prompt(
 }
 
 /// Built-in tools, media tools whose model is set, a web search tool when a
-/// search key is set, and MCP tools.
+/// search key is set, and MCP tools. Media models are `OpenRouter`'s, so
+/// those tools need an `OpenRouter` key whichever provider the conversation
+/// uses.
 async fn collect_tools(
     config: &Config,
     client: &Client,
@@ -133,7 +136,19 @@ async fn collect_tools(
         config.limits.tool_output_chars,
         config.limits.bash_timeout_secs,
     );
-    tools.extend(media::tools(&config.media, client));
+    let mut notices = Vec::new();
+    let openrouter = if client.is_openrouter() {
+        Ok(client.clone())
+    } else {
+        Client::for_provider(OPENROUTER, config)
+    };
+    match openrouter {
+        Ok(openrouter) => tools.extend(media::tools(&config.media, &openrouter)),
+        Err(error) if has_media_model(config) => {
+            notices.push(format!("No image or video tools: {error}"));
+        }
+        Err(_) => {}
+    }
     if let Some(search) = WebSearch::from_config(&config.search, config.limits.tool_output_chars) {
         tools.push(Arc::new(search));
     }
@@ -141,11 +156,15 @@ async fn collect_tools(
     servers.extend(mcp::plugin_servers(plugins)?);
     let (mcp_tools, failures) = mcp::connect(&servers).await;
     tools.extend(mcp_tools);
-    let notices = failures
-        .into_iter()
-        .map(|failure| format!("MCP: {failure}"))
-        .collect();
+    for failure in failures {
+        notices.push(format!("MCP: {failure}"));
+    }
     Ok((tools, notices))
+}
+
+fn has_media_model(config: &Config) -> bool {
+    let media = &config.media;
+    media.image_model.is_some() || media.vector_model.is_some() || media.video_model.is_some()
 }
 
 fn open_session(

@@ -5,7 +5,7 @@
 use serde_json::Value;
 
 use crate::Result;
-use crate::openrouter::Client;
+use crate::client::Client;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Account {

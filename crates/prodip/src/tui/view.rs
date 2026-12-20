@@ -10,6 +10,7 @@ use prodip_core::account::Account;
 use prodip_core::config::{Config, Mode, StatusItem};
 use prodip_core::message::Part;
 use prodip_core::permissions::Suggestion;
+use prodip_core::providers::Provider;
 use prodip_core::tool::Request;
 use tokio::sync::oneshot;
 
@@ -46,6 +47,9 @@ pub enum Purpose {
     BackgroundModel,
     Resume,
     Memory,
+    Login,
+    Logout,
+    Provider,
 }
 
 /// A window over the conversation; keys go to it while it is open.
@@ -57,6 +61,11 @@ pub enum Window {
         title: String,
         lines: Vec<Line>,
         scroll: usize,
+    },
+    /// An API key being typed or pasted for `/login`, shown as dots.
+    KeyEntry {
+        provider: &'static Provider,
+        key: String,
     },
 }
 
@@ -300,12 +309,12 @@ impl Ui {
         vec![first, second, self.activity_line(columns)]
     }
 
-    /// `(openrouter) model · mode`, as far as the footer shows them.
+    /// `(provider) model · mode`, as far as the footer shows them.
     fn model_text(&self) -> String {
         let shows = |item: StatusItem| self.config.statusline.show.contains(&item);
         let mut parts = Vec::new();
         if shows(StatusItem::Model) {
-            parts.push(format!("(openrouter) {}", self.model));
+            parts.push(format!("({}) {}", self.config.provider, self.model));
         }
         if shows(StatusItem::Mode) {
             parts.push(mode_name(self.mode).to_string());
@@ -414,7 +423,30 @@ fn window_lines(window: &Window, config: &Config, room: usize, columns: usize) -
             );
             shown
         }
+        Window::KeyEntry { provider, key } => key_entry_lines(provider, key, columns),
     }
+}
+
+fn key_entry_lines(provider: &Provider, key: &str, columns: usize) -> Vec<Line> {
+    let dots = "•".repeat(key.chars().count().min(columns.saturating_sub(4)));
+    let note = format!(
+        "Type or paste it. Prodip saves it in credentials.json, readable only by \
+         you; ${} works too.",
+        provider.key_env
+    );
+    let mut lines = vec![
+        Line::styled(
+            &format!("API key for {}  (Enter saves · Esc cancels)", provider.name),
+            Style::color(ACCENT).bold(),
+        ),
+        Line::plain(&format!("{dots}▏")),
+    ];
+    lines.extend(wrap_line(
+        &Line::styled(&note, Style::color(DIM)),
+        columns,
+        2,
+    ));
+    lines
 }
 
 fn permission_lines(pending: &PendingPermission, columns: usize) -> Vec<Line> {

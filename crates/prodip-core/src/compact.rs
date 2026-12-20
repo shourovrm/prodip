@@ -8,10 +8,10 @@ use std::fmt::Write as _;
 use serde_json::Value;
 
 use crate::chat::ChatRequest;
+use crate::client::Client;
 use crate::config::{ModelOptions, OpenRouterConfig};
 use crate::message::{Message, Part, Role, Usage};
-use crate::openrouter::Client;
-use crate::{Context, Result};
+use crate::{Context, Error, Result};
 
 /// Tool results are long; the summary needs only their start.
 const TOOL_RESULT_CHARS: usize = 2_000;
@@ -41,8 +41,15 @@ pub fn is_due(prompt_tokens: u64, context_window: u64, at_percent: u8) -> bool {
 /// threshold holds whichever provider answers.
 ///
 /// # Errors
-/// Fails when `OpenRouter` cannot be reached or does not know the model.
+/// Fails when `OpenRouter` cannot be reached or does not know the model,
+/// and for other providers, which do not report context windows.
 pub async fn context_window(client: &Client, model: &str) -> Result<u64> {
+    if !client.is_openrouter() {
+        return Err(Error::new(format!(
+            "{} does not report context windows; set compact.context_window in config.toml",
+            client.provider().name
+        )));
+    }
     let answer = client
         .get_json(&format!("/models/{model}/endpoints"))
         .await?;

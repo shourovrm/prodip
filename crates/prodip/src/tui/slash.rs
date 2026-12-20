@@ -20,7 +20,7 @@ use super::text::Line;
 use super::transcript::Item;
 use super::turn::show_history;
 use super::view::{Purpose, Ui, Window, mode_name};
-use super::{App, Next, clipboard};
+use super::{App, Next, clipboard, login};
 use crate::setup;
 
 /// Every command for suggestions: built-in ones, then the user's and plugins'.
@@ -46,6 +46,9 @@ pub fn run(app: &mut App, ui: &mut Ui, line: &str) -> Next {
         "init" => return send_as_user(ui, "/init", prompt::INIT_PROMPT),
         "model" if arguments.is_empty() => return Next::OpenModels(Purpose::Model),
         "scoped-models" => return Next::OpenModels(Purpose::ScopedModels),
+        "login" => login::open_login_list(ui),
+        "logout" => login::open_logout_list(ui),
+        "provider" => login::open_provider_list(ui),
         "model" => set_model(app, ui, arguments),
         "mode" => {
             ui.mode = permissions::next_mode(ui.mode);
@@ -140,6 +143,10 @@ fn set_model(app: &mut App, ui: &mut Ui, model: &str) {
 
 /// Ctrl+P: the scoped model after the current one.
 pub fn cycle_model(app: &mut App, ui: &mut Ui) {
+    if !app.agent.client.is_openrouter() {
+        ui.flash("Ctrl+P cycles OpenRouter's scoped models; /model lists this provider's");
+        return;
+    }
     let scoped = ui.config.scoped_models.clone();
     if scoped.is_empty() {
         ui.flash("No scoped models; /scoped-models pins some");
@@ -152,11 +159,18 @@ pub fn cycle_model(app: &mut App, ui: &mut Ui) {
     set_model(app, ui, &scoped[next]);
 }
 
-/// Opens a model list. `/model` lists the scoped models when there are
-/// some; the other lists show every model, fetched or read from the cache.
+/// Opens a model list. On `OpenRouter`, `/model` lists the scoped models
+/// when there are some; the other lists show every model of the provider,
+/// fetched or read from the cache. Scoped and background models are
+/// `OpenRouter` ids, so their lists are `OpenRouter`'s alone.
 pub async fn open_model_list(app: &App, ui: &mut Ui, purpose: Purpose) {
+    let openrouter = app.agent.client.is_openrouter();
+    if purpose != Purpose::Model && !openrouter {
+        ui.flash("Scoped and background models are for OpenRouter; /provider switches back");
+        return;
+    }
     let scoped = ui.config.scoped_models.clone();
-    if purpose == Purpose::Model && !scoped.is_empty() {
+    if purpose == Purpose::Model && openrouter && !scoped.is_empty() {
         let items = scoped
             .iter()
             .map(|id| PickerItem {
@@ -189,8 +203,16 @@ pub async fn open_model_list(app: &App, ui: &mut Ui, purpose: Purpose) {
 }
 
 /// A model with its context window, prices per million tokens, and a
-/// warning when it cannot call tools.
+/// warning when it cannot call tools. Providers other than `OpenRouter`
+/// list ids alone.
 fn model_item(model: ModelInfo) -> PickerItem {
+    if model.context_length == 0 {
+        return PickerItem {
+            label: model.id.clone(),
+            key: model.id,
+            detail: String::new(),
+        };
+    }
     let tools = if model.supports_tools {
         ""
     } else {
@@ -225,6 +247,9 @@ pub fn picked(app: &mut App, ui: &mut Ui) -> Next {
         Purpose::BackgroundModel => save_background_model(app, ui, &key),
         Purpose::Resume => open_session(app, ui, Path::new(&key)),
         Purpose::Memory => open_in_editor(ui, Path::new(&key)),
+        Purpose::Login => return login::picked_login(ui, &key),
+        Purpose::Logout => login::picked_logout(app, ui, &key),
+        Purpose::Provider => return login::picked_provider(app, ui, &key),
         Purpose::ScopedModels => {}
     }
     Next::Wait

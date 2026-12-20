@@ -15,7 +15,7 @@ use super::{
     copy_present, error_message, file_stem, into_output, required_prompt, save, saved_text,
     spend_request,
 };
-use crate::openrouter::Client;
+use crate::client::Client;
 use crate::tool::{BoxFuture, Request, Tool, ToolContext, ToolOutput};
 use crate::{Context, Error, Result};
 

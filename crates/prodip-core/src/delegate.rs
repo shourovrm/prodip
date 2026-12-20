@@ -10,9 +10,9 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
 use crate::agent::{Agent, Event, Events, Outcome};
+use crate::client::Client;
 use crate::config::Config;
 use crate::message::Message;
-use crate::openrouter::Client;
 use crate::permissions::SessionGrants;
 use crate::plugins::hooks::Hooks;
 use crate::tool::{BoxFuture, Effect, Request, Tool, ToolContext, ToolOutput};

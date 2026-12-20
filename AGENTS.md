@@ -30,8 +30,11 @@ docs/               decisions and architecture
 A new file goes in the directory whose role matches; a new directory is asked for.
 
 ## Project facts
-- The OpenRouter key comes from `OPENROUTER_API_KEY`; tests never call the
-  real API (a local test server stands in).
+- The OpenRouter key comes from `OPENROUTER_API_KEY`, or a login saved by
+  `/login` (decision D-024); tests never call the real API (a local test
+  server stands in).
+- `aws-lc-rs` (prodip-core) gives SHA-256 and random bytes for browser
+  sign-in; it is the crypto rustls already uses, so it adds no crate.
 - Codex CLI is written in Rust: when a problem comes from choosing Rust, see
   how Codex solved it (decision D-019).
 

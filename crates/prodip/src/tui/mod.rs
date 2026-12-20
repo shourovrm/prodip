@@ -9,6 +9,7 @@ mod editor;
 mod frame;
 mod input;
 mod keys;
+mod login;
 mod picker;
 mod picture;
 mod question;
@@ -51,12 +52,15 @@ pub enum Next {
     Compact(String),
     /// A model list, which may have to be fetched first.
     OpenModels(view::Purpose),
+    /// A browser sign-in, waited for until it ends or Esc cancels it.
+    SignIn(&'static prodip_core::providers::Provider),
     Quit,
 }
 
 /// Figures for the footer, read in the background so they never delay a key.
 struct Background {
-    account: prodip_core::Result<Account>,
+    /// None for providers other than `OpenRouter`, which report no balance.
+    account: Option<prodip_core::Result<Account>>,
     context_window: Option<u64>,
 }
 
@@ -78,6 +82,7 @@ pub async fn run(mut app: App) -> io::Result<()> {
     ui.draw()?;
     loop {
         let model_before = app.agent.model.clone();
+        let provider_before = app.agent.config.provider.clone();
         let next = tokio::select! {
             Some(terminal_event) = terminal_events.recv() => input::on_idle_event(&mut app, &mut ui, terminal_event)?,
             Some(update) = background.recv() => {
@@ -92,7 +97,10 @@ pub async fn run(mut app: App) -> io::Result<()> {
             break;
         }
         // A new model has its own context window, which the footer shows.
-        if runs_the_agent || app.agent.model != model_before {
+        if runs_the_agent
+            || app.agent.model != model_before
+            || app.agent.config.provider != provider_before
+        {
             refresh_in_background(&app.agent, &background_sender);
         }
     }
@@ -116,6 +124,11 @@ async fn act(
                 ui.draw()?;
                 return Ok(true);
             }
+            Next::SignIn(provider) => {
+                next = login::browser_sign_in(app, ui, terminal_events, provider).await?;
+                ui.draw()?;
+                continue;
+            }
             Next::Send(message) => turn::Job::Send(message),
             Next::Compact(focus) => turn::Job::Compact(focus),
         };
@@ -130,7 +143,11 @@ fn refresh_in_background(agent: &Agent, sender: &UnboundedSender<Background>) {
     let known_window = agent.context_window.or(agent.config.compact.context_window);
     let sender = sender.clone();
     tokio::spawn(async move {
-        let account = account::fetch(&client).await;
+        let account = if client.is_openrouter() {
+            Some(account::fetch(&client).await)
+        } else {
+            None
+        };
         let context_window = match known_window {
             Some(window) => Some(window),
             None => compact::context_window(&client, &model).await.ok(),
@@ -149,12 +166,13 @@ fn show_background(app: &mut App, ui: &mut Ui, update: Background) {
     }
     ui.context_window = update.context_window;
     match update.account {
-        Ok(account) => ui.account = Some(account),
-        Err(error) if ui.account.is_none() => {
+        None => ui.account = None,
+        Some(Ok(account)) => ui.account = Some(account),
+        Some(Err(error)) if ui.account.is_none() => {
             ui.transcript
                 .push(Item::Notice(format!("No balance for the footer: {error}")));
         }
-        Err(_) => {}
+        Some(Err(_)) => {}
     }
 }
 
