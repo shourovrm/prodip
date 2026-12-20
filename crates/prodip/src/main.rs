@@ -23,7 +23,7 @@ use setup::SessionChoice;
 /// Where releases are published, and the minisign key they are signed with.
 /// The key is filled in when the first release is made.
 const RELEASES: &str = "https://github.com/shourovrm/prodip/releases/latest/download";
-const RELEASE_PUBLIC_KEY: &str = "RWSa0C5liRDK/CrfZlYiQZmkGDcyDbuyrYgxmyDqTLPsKxmGiPAkSiYZ";
+const RELEASE_PUBLIC_KEY: &str = "RWQJ8Bno/LImiDc6bFXZ4dOHFmK12H6eGxZsf3luaJp0tcUaSn3E/SSh";
 
 /// This system's binary in each release; `install.sh` and `install.ps1`
 /// pick the same names.
