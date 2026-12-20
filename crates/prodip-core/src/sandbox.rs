@@ -258,7 +258,12 @@ fn write_seccomp_filter() -> Result<PathBuf> {
         .unwrap_or_default()
         .as_nanos();
     let temporary = dir.join(format!("seccomp-{}-{nanos}.tmp", std::process::id()));
-    fs::write(&temporary, seccomp_filter()?).context(format!("writing {}", temporary.display()))?;
+    let file = fs::File::create(&temporary).context(format!("creating {}", temporary.display()))?;
+    // export_bpf writes to a file; the in-memory export needs libseccomp
+    // 2.6, newer than Ubuntu 24.04 and Debian 12 have.
+    seccomp_filter()?
+        .export_bpf(&file)
+        .map_err(|error| seccomp_error(&error))?;
     fs::rename(&temporary, &path).context(format!("moving the filter to {}", path.display()))?;
     Ok(path)
 }
@@ -267,7 +272,7 @@ fn write_seccomp_filter() -> Result<PathBuf> {
 /// Unix sockets, which could reach the user's agents (ssh, gpg, D-Bus)
 /// outside the sandbox. Everything else is allowed.
 #[cfg(target_os = "linux")]
-fn seccomp_filter() -> Result<Vec<u8>> {
+fn seccomp_filter() -> Result<ScmpFilterContext> {
     let mut filter =
         ScmpFilterContext::new(ScmpAction::Allow).map_err(|error| seccomp_error(&error))?;
     let refuse = ScmpAction::Errno(EPERM);
@@ -282,9 +287,7 @@ fn seccomp_filter() -> Result<Vec<u8>> {
     filter
         .add_rule_conditional(refuse, socket, &[unix_family])
         .map_err(|error| seccomp_error(&error))?;
-    filter
-        .export_bpf_mem()
-        .map_err(|error| seccomp_error(&error))
+    Ok(filter)
 }
 
 #[cfg(target_os = "linux")]

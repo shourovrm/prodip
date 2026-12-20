@@ -12,6 +12,8 @@ permissions:
 jobs:
   build:
     strategy:
+      # Every system builds to the end, so one run shows all their errors.
+      fail-fast: false
       matrix:
         include:
           - { os: ubuntu-24.04, asset: prodip-x86_64-linux }
