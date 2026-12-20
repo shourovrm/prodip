@@ -24,6 +24,7 @@ use crate::reviewer::{self, Verdict};
 use crate::session::Session;
 use crate::tool::{Effect, Request, Tool, ToolContext, ToolOutput};
 use crate::tools::resolve_path;
+use crate::worktree::Worktree;
 use crate::{Error, Result, compact, prompt, title};
 
 /// What the screen hears about a run, in order.
@@ -57,6 +58,29 @@ pub enum Event {
     },
     /// The session got a title.
     Title(String),
+    /// A subagent began a task.
+    SubagentStarted {
+        id: String,
+        /// The subagent type, such as `general` or `explore`.
+        name: String,
+        task: String,
+        model: String,
+    },
+    /// One event of a subagent, text included. A wrapped permission request
+    /// or question still waits for its reply.
+    Subagent {
+        id: String,
+        event: Box<Event>,
+    },
+    /// A subagent ended. `worktree` holds its changes when it worked in a
+    /// git worktree and changed something: show `worktree::diff`, then
+    /// `worktree::merge` or `worktree::discard`.
+    SubagentFinished {
+        id: String,
+        answer: String,
+        usage: Usage,
+        worktree: Option<Worktree>,
+    },
     /// A checkpoint of the project was taken before the turn's first change;
     /// `Checkpoints::restore` with this id puts the files back.
     Checkpoint {

@@ -41,6 +41,7 @@ pub mod tool;
 pub mod tools;
 pub mod update;
 pub mod width;
+pub mod worktree;
 
 #[cfg(test)]
 pub(crate) mod test_server;
