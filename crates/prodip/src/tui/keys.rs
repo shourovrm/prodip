@@ -41,6 +41,8 @@ pub enum Action {
     ToggleThinking,
     /// Ctrl+L: draw the whole window again.
     Redraw,
+    /// Ctrl+O: the latest tool call's whole output.
+    ShowDetails,
     Nothing,
 }
 
@@ -85,6 +87,7 @@ fn control_action(code: KeyCode) -> Action {
         KeyCode::Char('p') => Action::CycleModel,
         KeyCode::Char('t') => Action::ToggleThinking,
         KeyCode::Char('l') => Action::Redraw,
+        KeyCode::Char('o') => Action::ShowDetails,
         KeyCode::Home => Action::ScrollTop,
         KeyCode::End => Action::ScrollBottom,
         _ => Action::Nothing,

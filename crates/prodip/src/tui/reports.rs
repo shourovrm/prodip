@@ -72,6 +72,10 @@ const SHORTCUTS: &[(&str, &str)] = &[
     ("Up, Down", "earlier messages"),
     ("Ctrl+A, Ctrl+E", "start and end of the line"),
     ("Ctrl+L", "draw the window again"),
+    (
+        "Ctrl+O",
+        "the latest tool call's whole output (or click a block)",
+    ),
     ("Ctrl+C", "clear the input; on an empty input, leave"),
     ("Ctrl+D", "leave, on an empty input"),
 ];

@@ -15,7 +15,7 @@ use prodip_core::permissions;
 use super::complete;
 use super::keys::{self, Action};
 use super::question::Progress;
-use super::transcript::Item;
+use super::transcript::{Details, Item};
 use super::view::{Purpose, Selection, Ui, Window};
 use super::{App, Next, clipboard, login, slash};
 
@@ -90,6 +90,10 @@ fn copy_selection(ui: &mut Ui) {
     };
     if selection.start == selection.end {
         ui.selection = None;
+        let details = ui
+            .transcript
+            .details_at(usize::from(selection.start.0), usize::from(ui.size.0));
+        show_details(ui, details);
         return;
     }
     let text = ui.selected_text().unwrap_or_default();
@@ -131,9 +135,24 @@ fn on_view_key(ui: &mut Ui, action: Action) -> bool {
         Action::Redraw => ui.screen.invalidate(),
         Action::CycleMode => ui.mode = permissions::next_mode(ui.mode),
         Action::Paste => paste(ui),
+        Action::ShowDetails => {
+            let details = ui.transcript.last_details(usize::from(ui.size.0));
+            show_details(ui, details);
+        }
         _ => return false,
     }
     true
+}
+
+/// Opens a tool call's whole output in a window above the input.
+fn show_details(ui: &mut Ui, details: Option<Details>) {
+    if let Some(Details { title, lines }) = details {
+        ui.window = Some(Window::Text {
+            title,
+            lines,
+            scroll: 0,
+        });
+    }
 }
 
 /// Up and Down move in the suggestions, Tab takes one, and Enter takes

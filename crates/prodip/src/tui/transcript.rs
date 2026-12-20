@@ -18,6 +18,7 @@ use super::text::{
 
 /// Lines of a tool result shown under its call; the model sees all of it.
 const RESULT_PREVIEW_LINES: usize = 3;
+const DIFF_PREVIEW_LINES: usize = 12;
 
 pub enum Item {
     /// Ready-made lines: the banner and the output of slash commands.
@@ -44,6 +45,9 @@ struct Entry {
 pub struct Transcript {
     entries: Vec<Entry>,
     pub show_thinking: bool,
+    /// The entry each line of the last visible window came from; None for
+    /// the blank line after each entry.
+    shown: Vec<Option<usize>>,
 }
 
 impl Transcript {
@@ -143,22 +147,64 @@ impl Transcript {
         let start = end.saturating_sub(height);
         // Each item is followed by a blank line.
         let blank = Line::default();
-        let window = self
-            .entries
-            .iter()
-            .flat_map(|entry| {
-                let lines = entry
-                    .rendered
-                    .as_ref()
-                    .map_or(&[][..], |(_, lines)| lines.as_slice());
-                lines.iter().chain(std::iter::once(&blank))
-            })
-            .skip(start)
-            .take(end - start)
-            .cloned()
-            .collect();
+        let all_lines = self.entries.iter().enumerate().flat_map(|(index, entry)| {
+            let lines = entry
+                .rendered
+                .as_ref()
+                .map_or(&[][..], |(_, lines)| lines.as_slice());
+            let owned = lines.iter().map(move |line| (Some(index), line));
+            owned.chain(std::iter::once((None, &blank)))
+        });
+        let mut window = Vec::new();
+        self.shown.clear();
+        for (owner, line) in all_lines.skip(start).take(end - start) {
+            self.shown.push(owner);
+            window.push(line.clone());
+        }
         (window, total)
     }
+
+    /// The full output of the tool call on `row` of the last visible window.
+    pub fn details_at(&self, row: usize, width: usize) -> Option<Details> {
+        let index = (*self.shown.get(row)?)?;
+        details(&self.entries[index].item, width)
+    }
+
+    /// The full output of the latest tool call that has one.
+    pub fn last_details(&self, width: usize) -> Option<Details> {
+        self.entries
+            .iter()
+            .rev()
+            .find_map(|entry| details(&entry.item, width))
+    }
+}
+
+/// A tool call's title and its whole output, for a window above the input.
+pub struct Details {
+    pub title: String,
+    pub lines: Vec<Line>,
+}
+
+fn details(item: &Item, width: usize) -> Option<Details> {
+    let Item::Tool {
+        call,
+        output: Some(output),
+    } = item
+    else {
+        return None;
+    };
+    let lines = match output.diff.as_ref().filter(|_| !output.is_error) {
+        Some(diff) => diff::lines(diff, width),
+        None => output
+            .text
+            .lines()
+            .map(|text_line| Line::plain(&text_line.replace('\t', "    ")))
+            .collect(),
+    };
+    Some(Details {
+        title: format!("{}  {}", call.name, call_summary(&call.arguments)),
+        lines,
+    })
 }
 
 fn render(item: &Item, width: usize, show_thinking: bool) -> Vec<Line> {
@@ -262,7 +308,11 @@ fn tool_lines(call: &ToolCall, output: Option<&ToolOutput>, width: usize) -> Vec
         return lines;
     };
     if let Some(diff) = output.diff.as_ref().filter(|_| !output.is_error) {
-        lines.extend(diff::lines(diff, width));
+        let diff_lines = diff::lines(diff, width);
+        lines.extend(diff_lines.iter().take(DIFF_PREVIEW_LINES).cloned());
+        if diff_lines.len() > DIFF_PREVIEW_LINES {
+            lines.push(more_lines(diff_lines.len() - DIFF_PREVIEW_LINES));
+        }
         return lines;
     }
     lines.extend(result_lines(output, width));
@@ -279,13 +329,15 @@ fn result_lines(output: &ToolOutput, width: usize) -> Vec<Line> {
         lines.push(Line::styled(&format!("{lead}{shown}"), style));
     }
     if text_lines.len() > RESULT_PREVIEW_LINES {
-        let more = format!(
-            "    … {} more lines",
-            text_lines.len() - RESULT_PREVIEW_LINES
-        );
-        lines.push(Line::styled(&more, Style::color(DIM)));
+        lines.push(more_lines(text_lines.len() - RESULT_PREVIEW_LINES));
     }
     lines
+}
+
+/// The note under a cut block; clicking the block opens all of it.
+fn more_lines(count: usize) -> Line {
+    let note = format!("    … {count} more lines · click or Ctrl+O shows all");
+    Line::styled(&note, Style::color(DIM))
 }
 
 fn picture_lines(place: PicturePlace) -> Vec<Line> {
@@ -395,5 +447,26 @@ mod tests {
         let lines = tool_lines(&call, Some(&ToolOutput::text("1\n2\n3\n4\n5")), 40);
         assert_eq!(lines.len(), 5);
         assert!(lines[4].text().contains("2 more lines"));
+    }
+
+    #[test]
+    fn a_click_on_a_tool_block_finds_its_whole_output() {
+        let mut transcript = Transcript::default();
+        transcript.push(Item::User("go".into()));
+        transcript.push(Item::Tool {
+            call: ToolCall {
+                id: "c".into(),
+                name: "bash".into(),
+                arguments: r#"{"command":"seq 5"}"#.into(),
+            },
+            output: Some(ToolOutput::text("1\n2\n3\n4\n5")),
+        });
+        transcript.visible(40, 0, 20);
+        assert!(transcript.details_at(0, 40).is_none());
+        assert!(transcript.details_at(1, 40).is_none());
+        let details = transcript.details_at(3, 40).unwrap();
+        assert_eq!(details.title, "bash  seq 5");
+        assert_eq!(details.lines.len(), 5);
+        assert_eq!(transcript.last_details(40).unwrap().lines.len(), 5);
     }
 }
