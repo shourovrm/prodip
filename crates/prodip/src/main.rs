@@ -21,9 +21,21 @@ use tokio::sync::mpsc;
 use setup::SessionChoice;
 
 /// Where releases are published, and the minisign key they are signed with.
-/// Both are filled in when the first release is made.
-const RELEASES: &str = "";
+/// The key is filled in when the first release is made.
+const RELEASES: &str = "https://github.com/shourovrm/prodip/releases/latest/download";
 const RELEASE_PUBLIC_KEY: &str = "";
+
+/// This system's binary in each release; `install.sh` and `install.ps1`
+/// pick the same names.
+const ASSET: &str = if cfg!(windows) {
+    "prodip-x86_64-windows.exe"
+} else if cfg!(target_os = "macos") {
+    "prodip-universal-macos"
+} else if cfg!(target_arch = "aarch64") {
+    "prodip-aarch64-linux"
+} else {
+    "prodip-x86_64-linux"
+};
 
 const HELP: &str = "usage: prodip [-c] | prodip \"question\" | prodip plugin ... | prodip update | prodip --version";
 
@@ -109,8 +121,8 @@ async fn self_update() -> Result<()> {
         ));
     }
     let source = update::Source {
-        binary_url: format!("{RELEASES}/prodip-x86_64-linux"),
-        signature_url: format!("{RELEASES}/prodip-x86_64-linux.minisig"),
+        binary_url: format!("{RELEASES}/{ASSET}"),
+        signature_url: format!("{RELEASES}/{ASSET}.minisig"),
         public_key: RELEASE_PUBLIC_KEY.to_string(),
     };
     let message = update::update(&source, &std::env::current_exe()?).await?;
