@@ -1,11 +1,13 @@
 //! Logins saved by `/login`, in `<data_dir>/credentials.json`, which only
-//! the user can read (mode 0600). An API key is kept as it is; `OpenAI`'s
+//! the user can read (mode 0600 on Unix; on Windows the user's profile
+//! folder is private already). An API key is kept as it is; `OpenAI`'s
 //! browser sign-in keeps tokens that `login::refresh_openai` renews.
 
 use std::collections::BTreeMap;
 use std::fmt;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
+#[cfg(unix)]
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
@@ -73,11 +75,11 @@ impl Credentials {
             fs::create_dir_all(dir).context(format!("creating {}", dir.display()))?;
         }
         let partial = path.with_extension("json.partial");
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o600)
+        let mut options = OpenOptions::new();
+        options.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        options.mode(0o600);
+        let mut file = options
             .open(&partial)
             .context(format!("creating {}", partial.display()))?;
         file.write_all(serde_json::to_string_pretty(self)?.as_bytes())
@@ -131,10 +133,9 @@ pub fn remove_login(provider_id: &str) -> Result<bool> {
 
 #[cfg(test)]
 mod tests {
-    use std::os::unix::fs::PermissionsExt;
-
     use super::*;
 
+    #[cfg(unix)]
     #[test]
     fn logins_survive_a_round_trip_in_a_private_file() {
         let dir = std::env::temp_dir().join(format!("prodip-credentials-{}", std::process::id()));
@@ -148,7 +149,8 @@ mod tests {
             },
         );
         credentials.save(&path).unwrap();
-        let mode = fs::metadata(&path).unwrap().permissions().mode();
+        let mode =
+            std::os::unix::fs::PermissionsExt::mode(&fs::metadata(&path).unwrap().permissions());
         let loaded = Credentials::load(&path).unwrap();
         fs::remove_dir_all(&dir).unwrap();
         assert_eq!(mode & 0o777, 0o600);

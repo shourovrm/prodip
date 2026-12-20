@@ -286,7 +286,8 @@ pub struct PermissionsConfig {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct SandboxConfig {
-    /// Run `bash` under bubblewrap.
+    /// Run `bash` in the sandbox (bubblewrap on Linux, `sandbox-exec` on
+    /// macOS). Off on Windows, which has none.
     pub enabled: bool,
     /// Folders writable besides the project and `/tmp`.
     pub writable: Vec<String>,
@@ -300,7 +301,7 @@ pub struct SandboxConfig {
 impl Default for SandboxConfig {
     fn default() -> Self {
         Self {
-            enabled: true,
+            enabled: cfg!(not(windows)),
             writable: Vec::new(),
             hidden: ["~/.ssh", "~/.aws", "~/.gnupg", "~/.config/prodip"]
                 .map(String::from)

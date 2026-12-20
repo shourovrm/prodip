@@ -458,3 +458,14 @@ Changes D-002's "OpenRouter only for now".
   macOS universal binary, Windows x86_64), each signed with minisign.
   `install.sh` (`curl … | sh`) and `install.ps1` (`irm … | iex`) pick the
   system's binary; `prodip update` checks the signature every time.
+- On macOS commands run under `sandbox-exec` with a profile that matches
+  the Linux walls: writes only in the project, `/tmp` and the writable
+  folders, hidden folders unreadable, no new Unix sockets but the name
+  lookup one. Windows has no sandbox, so `sandbox.enabled` is off there
+  by default and on is an error that points to WSL2; sessions there cannot
+  reach each other, since tokio has no Unix sockets on Windows. Config
+  and data fall back to `~/.config/prodip` and `~/.local/share/prodip`
+  on every system. Neither path has been compiled or run yet.
+- Automatic compaction turns itself off for the session, with a notice,
+  when the first prompt after a compaction already fills the threshold:
+  compacting again would only summarise the summary, in a loop.

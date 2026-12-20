@@ -1,40 +1,58 @@
-//! Runs `bash` inside bubblewrap (`bwrap`): the system read-only, only the
-//! project, `/tmp` and chosen folders writable, secret folders hidden, an
-//! environment without API keys, and a seccomp filter (decision D-012).
+//! Runs `bash` in a sandbox: the system read-only, only the project, `/tmp`
+//! and chosen folders writable, secret folders hidden, an environment
+//! without API keys, and no new Unix sockets (decision D-012). Linux uses
+//! bubblewrap (`bwrap`) with a seccomp filter, macOS `sandbox-exec`;
+//! Windows has no sandbox, and WSL2 is the way to get one there.
 
 use std::env;
 use std::ffi::OsStr;
+#[cfg(any(target_os = "macos", test))]
+use std::fmt::Write as _;
+#[cfg(target_os = "linux")]
 use std::fs;
 use std::path::{Path, PathBuf};
+#[cfg(target_os = "linux")]
 use std::time::{SystemTime, UNIX_EPOCH};
 
+#[cfg(target_os = "linux")]
 use libseccomp::{ScmpAction, ScmpArgCompare, ScmpCompareOp, ScmpFilterContext, ScmpSyscall};
 use tokio::process::Command;
 
 use crate::config::SandboxConfig;
-use crate::{Context, Error, Result, paths};
+#[cfg(target_os = "linux")]
+use crate::paths;
+use crate::{Context, Error, Result};
 
 /// The only environment variables a sandboxed command sees.
+#[cfg(unix)]
 const KEPT_VARIABLES: [&str; 5] = ["PATH", "HOME", "USER", "LANG", "TERM"];
 
 /// The file descriptor the seccomp filter is open on when `bwrap` starts.
+#[cfg(target_os = "linux")]
 const SECCOMP_FD: &str = "3";
 
+#[cfg(target_os = "linux")]
 const EPERM: i32 = 1;
+#[cfg(target_os = "linux")]
 const AF_UNIX: u64 = 1;
 
 /// The command that runs `script` with bash in the project, sandboxed when
 /// the config says so. The caller sets the process group and kill-on-drop.
 ///
 /// # Errors
-/// Fails when the sandbox is on and `bwrap` is missing, or the seccomp
-/// filter cannot be built or written.
+/// Fails when the sandbox is on and cannot be set up: `bwrap` missing or
+/// the seccomp filter not written on Linux, and always on Windows.
 pub fn shell_command(config: &SandboxConfig, project_dir: &Path, script: &str) -> Result<Command> {
     if !config.enabled {
         let mut command = Command::new("bash");
         command.arg("-c").arg(script).current_dir(project_dir);
         return Ok(command);
     }
+    walled_command(config, project_dir, script)
+}
+
+#[cfg(target_os = "linux")]
+fn walled_command(config: &SandboxConfig, project_dir: &Path, script: &str) -> Result<Command> {
     let bwrap = find_program("bwrap").context(
         "the sandbox is on but bwrap is not installed: install bubblewrap \
          (pacman -S bubblewrap, apt install bubblewrap or dnf install bubblewrap), \
@@ -51,17 +69,105 @@ pub fn shell_command(config: &SandboxConfig, project_dir: &Path, script: &str) -
         .arg(filter)
         .arg(bwrap)
         .args(bwrap_args(config, project_dir, &home, script))
-        .current_dir(project_dir)
-        .env_clear();
+        .current_dir(project_dir);
+    keep_only_safe_variables(&mut command);
+    Ok(command)
+}
+
+#[cfg(target_os = "macos")]
+fn walled_command(config: &SandboxConfig, project_dir: &Path, script: &str) -> Result<Command> {
+    let home = env::home_dir().context("the sandbox needs a home folder, but $HOME is not set")?;
+    let mut command = Command::new("/usr/bin/sandbox-exec");
+    command
+        .args(seatbelt_args(config, project_dir, &home, script))
+        .current_dir(project_dir);
+    keep_only_safe_variables(&mut command);
+    Ok(command)
+}
+
+#[cfg(windows)]
+fn walled_command(_config: &SandboxConfig, _project_dir: &Path, _script: &str) -> Result<Command> {
+    Err(Error::new(
+        "Windows has no sandbox for commands: run Prodip inside WSL2 to get one, \
+         or set sandbox.enabled = false in config.toml",
+    ))
+}
+
+#[cfg(unix)]
+fn keep_only_safe_variables(command: &mut Command) {
+    command.env_clear();
     for name in KEPT_VARIABLES {
         if let Some(value) = env::var_os(name) {
             command.env(name, value);
         }
     }
-    Ok(command)
+}
+
+/// The macOS sandbox profile: everything allowed but writes outside the
+/// writable folders, reads of hidden ones, new Unix sockets except the one
+/// name lookups need, and the network when it is off. Later rules win.
+#[cfg(any(target_os = "macos", test))]
+const SEATBELT_PROFILE: &str = r#"(version 1)
+(allow default)
+(deny file-write*)
+(allow file-write* (subpath (param "PROJECT")) (subpath "/private/tmp")
+    (subpath "/private/var/folders") (literal "/dev/null") (regex #"^/dev/tty"))
+(deny network-outbound (subpath "/"))
+(allow network-outbound (literal "/private/var/run/mDNSResponder"))
+"#;
+
+/// The arguments after `sandbox-exec`. Folders go in as `-D` parameters,
+/// so a path never needs quoting inside the profile. Paths are resolved
+/// first because the profile sees real paths: `/tmp` is `/private/tmp`.
+#[cfg(any(target_os = "macos", test))]
+fn seatbelt_args(
+    config: &SandboxConfig,
+    project_dir: &Path,
+    home: &Path,
+    script: &str,
+) -> Vec<String> {
+    let real = |path: PathBuf| {
+        // A folder that does not exist yet is named as it is; its rule
+        // then simply matches nothing.
+        let path = path.canonicalize().unwrap_or(path);
+        path.to_string_lossy().into_owned()
+    };
+    let mut profile = SEATBELT_PROFILE.to_string();
+    let mut parameters = vec![format!("PROJECT={}", real(project_dir.to_path_buf()))];
+    // Writing to a String cannot fail.
+    for (index, folder) in config.writable.iter().enumerate() {
+        let _ = writeln!(
+            profile,
+            "(allow file-write* (subpath (param \"WRITABLE_{index}\")))"
+        );
+        parameters.push(format!(
+            "WRITABLE_{index}={}",
+            real(expand_home(folder, home))
+        ));
+    }
+    for (index, folder) in config.hidden.iter().enumerate() {
+        let _ = writeln!(
+            profile,
+            "(deny file-read* file-write* (subpath (param \"HIDDEN_{index}\")))"
+        );
+        parameters.push(format!(
+            "HIDDEN_{index}={}",
+            real(expand_home(folder, home))
+        ));
+    }
+    if !config.network {
+        profile.push_str("(deny network*)\n");
+    }
+    let mut args = vec!["-p".to_string(), profile];
+    for parameter in parameters {
+        args.extend(["-D".to_string(), parameter]);
+    }
+    args.extend(["bash".to_string(), "-c".to_string(), script.to_string()]);
+    args
 }
 
 /// A read-only system with its own `/dev`, `/proc` and an empty `/tmp`.
+#[cfg(target_os = "linux")]
 const SYSTEM_VIEW: [&str; 9] = [
     "--ro-bind",
     "/",
@@ -76,6 +182,7 @@ const SYSTEM_VIEW: [&str; 9] = [
 
 /// The arguments after `bwrap`. Order matters: later mounts sit on top of
 /// earlier ones, so `/tmp` is replaced before a project inside it is bound.
+#[cfg(target_os = "linux")]
 fn bwrap_args(
     config: &SandboxConfig,
     project_dir: &Path,
@@ -113,6 +220,7 @@ fn bwrap_args(
     args
 }
 
+#[cfg(any(unix, test))]
 fn expand_home(folder: &str, home: &Path) -> PathBuf {
     if folder == "~" {
         return home.to_path_buf();
@@ -128,16 +236,19 @@ pub(crate) fn find_program(name: &str) -> Option<PathBuf> {
     find_in_path(&env::var_os("PATH")?, name)
 }
 
-/// The program's path in a `PATH`-style list of folders.
+/// The program's path in a `PATH`-style list of folders. On Windows the
+/// file name ends in `.exe`.
 pub(crate) fn find_in_path(search_path: &OsStr, name: &str) -> Option<PathBuf> {
+    let file_name = format!("{name}{}", env::consts::EXE_SUFFIX);
     env::split_paths(search_path)
-        .map(|dir| dir.join(name))
+        .map(|dir| dir.join(&file_name))
         .find(|candidate| candidate.is_file())
 }
 
 /// Writes the filter beside Prodip's data and returns its path. A fresh
 /// name and a rename keep a command that starts meanwhile from reading a
 /// half-written file.
+#[cfg(target_os = "linux")]
 fn write_seccomp_filter() -> Result<PathBuf> {
     let dir = paths::data_dir()?;
     fs::create_dir_all(&dir).context(format!("creating {}", dir.display()))?;
@@ -155,6 +266,7 @@ fn write_seccomp_filter() -> Result<PathBuf> {
 /// Refuses `io_uring`, which bypasses seccomp's view of system calls, and new
 /// Unix sockets, which could reach the user's agents (ssh, gpg, D-Bus)
 /// outside the sandbox. Everything else is allowed.
+#[cfg(target_os = "linux")]
 fn seccomp_filter() -> Result<Vec<u8>> {
     let mut filter =
         ScmpFilterContext::new(ScmpAction::Allow).map_err(|error| seccomp_error(&error))?;
@@ -175,6 +287,7 @@ fn seccomp_filter() -> Result<Vec<u8>> {
         .map_err(|error| seccomp_error(&error))
 }
 
+#[cfg(target_os = "linux")]
 fn seccomp_error(error: &libseccomp::error::SeccompError) -> Error {
     Error::new(format!("building the seccomp filter: {error}"))
 }
@@ -192,6 +305,25 @@ mod tests {
         }
     }
 
+    #[test]
+    fn the_macos_profile_takes_folders_as_parameters() {
+        let args = seatbelt_args(
+            &config(false, &["~/.ssh"]),
+            Path::new("/work/app"),
+            Path::new("/h"),
+            "echo ok",
+        );
+        assert_eq!(args[0], "-p");
+        assert!(args[1].contains("(subpath (param \"WRITABLE_0\"))"));
+        assert!(args[1].contains("(subpath (param \"HIDDEN_0\"))"));
+        assert!(args[1].ends_with("(deny network*)\n"));
+        assert_eq!(
+            args[2..].join(" "),
+            "-D PROJECT=/work/app -D WRITABLE_0=/h/.cargo -D HIDDEN_0=/h/.ssh bash -c echo ok"
+        );
+    }
+
+    #[cfg(target_os = "linux")]
     #[test]
     fn the_arguments_build_the_walls() {
         let home = std::env::temp_dir().join(format!("prodip-sandbox-home-{}", std::process::id()));
@@ -213,12 +345,14 @@ mod tests {
         fs::remove_dir_all(&*home).unwrap();
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn network_stays_on_when_allowed() {
         let args = bwrap_args(&config(true, &[]), Path::new("/w"), Path::new("/h"), "true");
         assert!(!args.contains(&"--unshare-net".to_string()));
     }
 
+    #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn a_command_really_runs_inside_the_walls() {
         let Some(_) = find_program("bwrap") else {

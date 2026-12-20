@@ -8,24 +8,40 @@
 //! - `{"type":"message","from":…,"text":…}`, `{"type":"answer","approval":"once"|"deny"}`
 //!   and `{"type":"stop"}` give `{"ok":true}` and reach the screen through
 //!   the receiver `PeerServer::start` returns.
+//!
+//! tokio has no Unix sockets on Windows, so sessions there neither listen
+//! nor reach others.
 
-use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::path::Path;
+#[cfg(unix)]
+use std::path::PathBuf;
+#[cfg(unix)]
+use std::sync::PoisonError;
+use std::sync::{Arc, Mutex};
+#[cfg(unix)]
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
+#[cfg(unix)]
 use serde_json::json;
+#[cfg(unix)]
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+#[cfg(unix)]
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::mpsc;
+#[cfg(unix)]
 use tokio::task::JoinHandle;
 
-use crate::{Context, Error, Result, paths};
+#[cfg(unix)]
+use crate::Context;
+use crate::{Error, Result, paths};
 
 /// How long another session may take to answer.
+#[cfg(unix)]
 const TIMEOUT: Duration = Duration::from_secs(2);
 
 /// Lines of transcript a `tail` request gets.
+#[cfg(unix)]
 const TAIL_LINES: usize = 40;
 
 /// What a session tells others about itself.
@@ -103,11 +119,13 @@ pub enum Reply {
 }
 
 /// This session's socket; dropping it closes and removes the socket.
+#[cfg(unix)]
 pub struct PeerServer {
     path: PathBuf,
     task: JoinHandle<()>,
 }
 
+#[cfg(unix)]
 impl PeerServer {
     /// Listens in the runtime folder. Status and tail requests are answered
     /// from `snapshot`; the others come out of the returned receiver.
@@ -138,6 +156,7 @@ impl PeerServer {
     }
 }
 
+#[cfg(unix)]
 impl Drop for PeerServer {
     fn drop(&mut self) {
         self.task.abort();
@@ -145,6 +164,7 @@ impl Drop for PeerServer {
     }
 }
 
+#[cfg(unix)]
 async fn serve(
     listener: UnixListener,
     snapshot: SharedSnapshot,
@@ -160,6 +180,7 @@ async fn serve(
     }
 }
 
+#[cfg(unix)]
 async fn answer(
     stream: UnixStream,
     snapshot: &SharedSnapshot,
@@ -177,6 +198,7 @@ async fn answer(
     stream.shutdown().await
 }
 
+#[cfg(unix)]
 fn reply_to(
     request: PeerRequest,
     snapshot: &SharedSnapshot,
@@ -206,6 +228,7 @@ fn reply_to(
     }
 }
 
+#[cfg(unix)]
 fn last_lines(text: &str, count: usize) -> String {
     let lines: Vec<&str> = text.lines().collect();
     lines[lines.len().saturating_sub(count)..].join("\n")
@@ -224,6 +247,7 @@ pub async fn list() -> Result<Vec<PeerStatus>> {
 ///
 /// # Errors
 /// Fails when `dir` exists but cannot be read.
+#[cfg(unix)]
 pub async fn list_in(dir: &Path) -> Result<Vec<PeerStatus>> {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return Ok(Vec::new());
@@ -259,10 +283,12 @@ pub async fn send(pid: u32, request: &PeerRequest) -> Result<Reply> {
 ///
 /// # Errors
 /// Fails when no such session listens, or it does not answer in 2 s.
+#[cfg(unix)]
 pub async fn send_in(dir: &Path, pid: u32, request: &PeerRequest) -> Result<Reply> {
     ask(&socket_path(dir, pid), request).await
 }
 
+#[cfg(unix)]
 async fn ask(path: &Path, request: &PeerRequest) -> Result<Reply> {
     let exchange = async {
         let mut stream = UnixStream::connect(path).await?;
@@ -280,11 +306,46 @@ async fn ask(path: &Path, request: &PeerRequest) -> Result<Reply> {
         .context(format!("an odd answer from {}: {answer}", path.display()))
 }
 
+#[cfg(unix)]
 fn socket_path(dir: &Path, pid: u32) -> PathBuf {
     dir.join(format!("{pid}.sock"))
 }
 
-#[cfg(test)]
+#[cfg(not(unix))]
+const NO_SOCKETS: &str =
+    "sessions talk over Unix sockets, which Prodip has only on Linux and macOS";
+
+#[cfg(not(unix))]
+pub struct PeerServer;
+
+#[cfg(not(unix))]
+impl PeerServer {
+    /// # Errors
+    /// Always: Windows has no Unix sockets.
+    pub fn start(
+        _snapshot: SharedSnapshot,
+    ) -> Result<(Self, mpsc::UnboundedReceiver<PeerRequest>)> {
+        Err(Error::new(NO_SOCKETS))
+    }
+}
+
+/// No session listens on Windows, so there is none to list.
+///
+/// # Errors
+/// Never; the signature matches the Unix one.
+#[cfg(not(unix))]
+pub async fn list_in(_dir: &Path) -> Result<Vec<PeerStatus>> {
+    Ok(Vec::new())
+}
+
+/// # Errors
+/// Always: Windows has no Unix sockets.
+#[cfg(not(unix))]
+pub async fn send_in(_dir: &Path, _pid: u32, _request: &PeerRequest) -> Result<Reply> {
+    Err(Error::new(NO_SOCKETS))
+}
+
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 

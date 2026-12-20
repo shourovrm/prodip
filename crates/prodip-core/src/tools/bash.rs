@@ -85,14 +85,17 @@ async fn run_command(command: &str, context: &ToolContext, timeout: Duration) ->
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .process_group(0)
         .kill_on_drop(true);
+    // On Windows there is no process group, so a stop ends the shell alone.
+    #[cfg(unix)]
+    process.process_group(0);
     let child = match process.spawn() {
         Ok(child) => child,
         Err(error) => return ToolOutput::error(format!("starting bash: {error}")),
     };
     // Dropping the future (Esc, or the timeout below) must also stop the
     // command's own children, not only the shell.
+    #[cfg(unix)]
     let _group = KillGroupOnDrop(child.id());
     match tokio::time::timeout(timeout, child.wait_with_output()).await {
         Err(_) => ToolOutput::error(format!(
@@ -130,8 +133,10 @@ fn format_output(output: &std::process::Output) -> ToolOutput {
 
 /// Sends SIGTERM to the whole process group when dropped. The group id is
 /// the shell's pid, because the shell was started with `process_group(0)`.
+#[cfg(unix)]
 struct KillGroupOnDrop(Option<u32>);
 
+#[cfg(unix)]
 impl Drop for KillGroupOnDrop {
     fn drop(&mut self) {
         let Some(pid) = self.0 else { return };

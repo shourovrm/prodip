@@ -8,7 +8,6 @@ mod edit;
 mod propose_skill;
 mod read;
 mod read_document;
-#[cfg(unix)]
 mod send_message;
 mod web_fetch;
 pub mod web_search;
@@ -27,7 +26,6 @@ pub use edit::Edit;
 pub use propose_skill::ProposeSkill;
 pub use read::Read;
 pub use read_document::ReadDocument;
-#[cfg(unix)]
 pub use send_message::SendMessage;
 pub use web_fetch::WebFetch;
 pub use write::Write;
@@ -57,9 +55,9 @@ pub fn built_in(output_limit: usize, bash_timeout_secs: u64) -> Vec<Arc<dyn Tool
 /// relative is under the project.
 pub(crate) fn resolve_path(argument: &str, project_dir: &Path) -> PathBuf {
     if let Some(rest) = argument.strip_prefix("~/")
-        && let Some(home) = std::env::var_os("HOME")
+        && let Some(home) = std::env::home_dir()
     {
-        return PathBuf::from(home).join(rest);
+        return home.join(rest);
     }
     project_dir.join(argument)
 }

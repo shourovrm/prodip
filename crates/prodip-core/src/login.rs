@@ -254,18 +254,29 @@ pub fn now_secs() -> u64 {
         .map_or(0, |since| since.as_secs())
 }
 
-/// Opens `url` in the user's browser with `xdg-open`.
+/// The program, and its first arguments, that opens a web address.
+/// Windows uses the URL handler, not `start`, whose `cmd` would cut the
+/// address at its first `&`.
+#[cfg(target_os = "macos")]
+const BROWSER_OPENER: &[&str] = &["open"];
+#[cfg(windows)]
+const BROWSER_OPENER: &[&str] = &["rundll32", "url.dll,FileProtocolHandler"];
+#[cfg(not(any(target_os = "macos", windows)))]
+const BROWSER_OPENER: &[&str] = &["xdg-open"];
+
+/// Opens `url` in the user's browser.
 ///
 /// # Errors
-/// Fails when `xdg-open` cannot be started.
+/// Fails when the system's opener cannot be started.
 pub fn open_browser(url: &str) -> Result<()> {
-    tokio::process::Command::new("xdg-open")
+    tokio::process::Command::new(BROWSER_OPENER[0])
+        .args(&BROWSER_OPENER[1..])
         .arg(url)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
-        .context("opening the browser with xdg-open")?;
+        .context(format!("opening the browser with {}", BROWSER_OPENER[0]))?;
     Ok(())
 }
 

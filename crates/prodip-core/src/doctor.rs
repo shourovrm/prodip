@@ -19,21 +19,21 @@ pub struct Check {
 #[must_use]
 pub fn checks(config: &Config) -> Vec<Check> {
     let mut checks = vec![
-        program_check("bubblewrap", &["bwrap"], "runs commands in the sandbox"),
+        sandbox_check(),
         Check {
             name: "sandbox".to_string(),
             ok: config.sandbox.enabled,
             detail: if config.sandbox.enabled {
                 "on".to_string()
             } else {
-                "off: commands run without bubblewrap (sandbox.enabled)".to_string()
+                "off: commands run without a sandbox (sandbox.enabled)".to_string()
             },
         },
         program_check("pdftotext", &["pdftotext"], "reads PDF files"),
         program_check("pandoc", &["pandoc"], "reads Word and other documents"),
         program_check(
             "clipboard",
-            &["xclip", "wl-copy", "wl-paste"],
+            CLIPBOARD_PROGRAMS,
             "copies and pastes text and screenshots",
         ),
         key_check("OpenRouter key", &config.openrouter.key_env),
@@ -49,6 +49,37 @@ pub fn checks(config: &Config) -> Vec<Check> {
     });
     checks
 }
+
+#[cfg(not(any(target_os = "macos", windows)))]
+fn sandbox_check() -> Check {
+    program_check("bubblewrap", &["bwrap"], "runs commands in the sandbox")
+}
+
+#[cfg(target_os = "macos")]
+fn sandbox_check() -> Check {
+    program_check(
+        "sandbox-exec",
+        &["sandbox-exec"],
+        "runs commands in the sandbox",
+    )
+}
+
+/// Windows has no sandbox; what commands need there is bash.
+#[cfg(windows)]
+fn sandbox_check() -> Check {
+    program_check(
+        "bash",
+        &["bash"],
+        "runs commands (Git for Windows brings it)",
+    )
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
+const CLIPBOARD_PROGRAMS: &[&str] = &["xclip", "wl-copy", "wl-paste"];
+#[cfg(target_os = "macos")]
+const CLIPBOARD_PROGRAMS: &[&str] = &["pbcopy", "pngpaste"];
+#[cfg(windows)]
+const CLIPBOARD_PROGRAMS: &[&str] = &["powershell"];
 
 /// Passes when any of `programs` is in `$PATH`.
 fn program_check(name: &str, programs: &[&str], purpose: &str) -> Check {
@@ -95,6 +126,7 @@ mod tests {
         let config = Config::default();
         let checks = checks(&config);
         let names: Vec<&str> = checks.iter().map(|check| check.name.as_str()).collect();
+        #[cfg(target_os = "linux")]
         assert_eq!(names[0], "bubblewrap");
         assert!(names.contains(&"Tavily search key"));
         assert_eq!(names.last(), Some(&"MCP servers"));

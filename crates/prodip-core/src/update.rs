@@ -4,6 +4,7 @@
 
 use std::fs::{self, OpenOptions};
 use std::io::Write;
+#[cfg(unix)]
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
@@ -32,6 +33,8 @@ pub async fn update(source: &Source, current_exe: &Path) -> Result<String> {
     verify(&source.public_key, &binary, &signature)?;
     let new_path = beside(current_exe, ".new");
     write_executable(&new_path, &binary)?;
+    #[cfg(windows)]
+    move_aside(current_exe)?;
     // A rename within one folder is atomic: the old binary stays whole until
     // the new one replaces it, and a running Prodip keeps its open copy.
     fs::rename(&new_path, current_exe).context(format!("replacing {}", current_exe.display()))?;
@@ -76,12 +79,23 @@ fn beside(path: &Path, suffix: &str) -> PathBuf {
     PathBuf::from(name)
 }
 
+/// Windows cannot replace the file of a running program but can rename it,
+/// so the running binary moves to `.old`; the next update deletes that.
+#[cfg(windows)]
+fn move_aside(current_exe: &Path) -> Result<()> {
+    let old = beside(current_exe, ".old");
+    if old.exists() {
+        fs::remove_file(&old).context(format!("deleting {}", old.display()))?;
+    }
+    fs::rename(current_exe, &old).context(format!("moving {} aside", current_exe.display()))
+}
+
 fn write_executable(path: &Path, bytes: &[u8]) -> Result<()> {
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o755)
+    let mut options = OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    options.mode(0o755);
+    let mut file = options
         .open(path)
         .context(format!("creating {}", path.display()))?;
     file.write_all(bytes)
@@ -92,8 +106,6 @@ fn write_executable(path: &Path, bytes: &[u8]) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use std::os::unix::fs::PermissionsExt;
-
     use super::*;
     use crate::test_server::{self, Route};
 
@@ -133,8 +145,10 @@ QtKMXWyYcwdpZAlPF7tE2ENJkRd1ujvKjlj1m9RtHTBnZPa5WKU5uWRs5GoP5M/VqE81QFuMKI5k/SfN
         let message = update(&source_serving("test").await, &exe).await.unwrap();
         assert!(message.starts_with("Updated "), "{message}");
         assert_eq!(fs::read_to_string(&exe).unwrap(), "test");
+        #[cfg(unix)]
         assert_eq!(
-            fs::metadata(&exe).unwrap().permissions().mode() & 0o777,
+            std::os::unix::fs::PermissionsExt::mode(&fs::metadata(&exe).unwrap().permissions())
+                & 0o777,
             0o755
         );
         assert!(!beside(&exe, ".new").exists());
