@@ -424,11 +424,14 @@ fn window_lines(window: &Window, config: &Config, room: usize, columns: usize) -
 
 fn key_entry_lines(provider: &Provider, key: &str, columns: usize) -> Vec<Line> {
     let dots = "•".repeat(key.chars().count().min(columns.saturating_sub(4)));
-    let note = format!(
+    let mut note = format!(
         "Type or paste it. Prodip saves it in credentials.json, readable only by \
          you; ${} works too.",
         provider.key_env
     );
+    if provider.id == prodip_core::providers::ANONROUTER {
+        note.push_str(" A management key (arm_…) is saved beside it, for the balance.");
+    }
     let mut lines = vec![
         Line::styled(
             &format!("API key for {}  (Enter saves · Esc cancels)", provider.name),

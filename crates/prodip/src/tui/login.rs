@@ -10,8 +10,8 @@ use std::sync::Arc;
 use crossterm::event::{Event as TerminalEvent, KeyCode, KeyEventKind, KeyModifiers};
 use prodip_core::client::Client;
 use prodip_core::credentials::{self, Credential, Credentials};
-use prodip_core::login;
 use prodip_core::providers::{self, PROVIDERS, Provider, SignIn};
+use prodip_core::{anonrouter, login};
 use tokio::sync::mpsc::UnboundedReceiver;
 
 use super::clipboard;
@@ -149,7 +149,12 @@ pub fn picked_logout(app: &mut App, ui: &mut Ui, provider_id: &str) {
     let Some(provider) = providers::find(provider_id) else {
         return;
     };
-    if let Err(error) = credentials::remove_login(provider.id) {
+    let mut removed = credentials::remove_login(provider.id);
+    // The management key goes with the chat key it belongs to.
+    if provider.id == providers::ANONROUTER && removed.is_ok() {
+        removed = credentials::remove_login(anonrouter::MANAGEMENT_LOGIN);
+    }
+    if let Err(error) = removed {
         ui.transcript
             .push(Item::Error(format!("could not log out: {error}")));
         return;
@@ -177,7 +182,24 @@ pub fn save_key(app: &mut App, ui: &mut Ui) -> Next {
         ui.flash("No key typed; /login to try again");
         return Next::Wait;
     }
+    if provider.id == providers::ANONROUTER && anonrouter::is_management_key(&key) {
+        save_management_key(ui, key);
+        return Next::Wait;
+    }
     signed_in(app, ui, provider, Credential::ApiKey { key })
+}
+
+/// An `AnonRouter` management key only reads the balance, so it is kept
+/// beside the chat key and the provider stays as it is.
+fn save_management_key(ui: &mut Ui, key: String) {
+    match credentials::save_login(anonrouter::MANAGEMENT_LOGIN, Credential::ApiKey { key }) {
+        Ok(()) => ui.transcript.push(Item::Notice(
+            "Saved the AnonRouter management key; the balance shows in the footer after the next answer.".to_string(),
+        )),
+        Err(error) => ui
+            .transcript
+            .push(Item::Error(format!("could not save the management key: {error}"))),
+    }
 }
 
 /// Opens the provider's page and waits for the browser, or for Esc.

@@ -7,6 +7,7 @@
 use serde_json::{Value, json};
 
 use crate::chat::ChatRequest;
+use crate::credentials::{self, Credential};
 use crate::message::Usage;
 use crate::models::{self, ModelInfo, ModelProvider, has};
 use crate::{Context, Error, Result, paths};
@@ -15,7 +16,10 @@ use crate::{Context, Error, Result, paths};
 const CATALOG_URL: &str = "https://control.anonrouter.ai/v1/catalog/models";
 const BALANCE_URL: &str = "https://control.anonrouter.ai/v1/balance";
 /// The management key (`arm_…`); the inference key gets 403 on the balance.
+/// A key saved with `/login` wins over this variable.
 pub const MANAGEMENT_KEY_ENV: &str = "ANONROUTER_MANAGEMENT_KEY";
+/// The name the management key is saved under among the logins.
+pub const MANAGEMENT_LOGIN: &str = "anonrouter-management";
 /// `provider/model`, such as `munito/glm-5.3-flash`.
 pub const SELECTED_MODEL_HEADER: &str = "x-anonrouter-selected-model";
 
@@ -230,7 +234,7 @@ fn priced(usage: &Usage, prices: Prices) -> f64 {
 /// Fails when `AnonRouter` cannot be reached, refuses the key, or answers
 /// without a balance.
 pub async fn balance() -> Result<Option<f64>> {
-    let Ok(key) = std::env::var(MANAGEMENT_KEY_ENV) else {
+    let Some(key) = management_key()? else {
         return Ok(None);
     };
     let response = reqwest::Client::new()
@@ -250,6 +254,21 @@ pub async fn balance() -> Result<Option<f64>> {
             "AnonRouter's balance answer has no available_usd: {answer}"
         ))
     })
+}
+
+/// Management keys start with `arm_` and inference keys with `ar_`, so
+/// `/login` tells them apart by the key alone.
+#[must_use]
+pub fn is_management_key(key: &str) -> bool {
+    key.starts_with("arm_")
+}
+
+/// The saved management key, else the one in `ANONROUTER_MANAGEMENT_KEY`.
+fn management_key() -> Result<Option<String>> {
+    if let Some(Credential::ApiKey { key }) = credentials::saved(MANAGEMENT_LOGIN)? {
+        return Ok(Some(key));
+    }
+    Ok(std::env::var(MANAGEMENT_KEY_ENV).ok())
 }
 
 /// `available_usd`, at the top or under `data`; the docs show no example.
@@ -363,6 +382,12 @@ mod tests {
         let mut body = json!({});
         add_options(&mut body, &request);
         assert_eq!(body, json!({ "provider": { "order": ["munito"] } }));
+    }
+
+    #[test]
+    fn management_keys_are_told_apart_by_their_prefix() {
+        assert!(is_management_key("arm_abc"));
+        assert!(!is_management_key("ar_abc"));
     }
 
     #[test]

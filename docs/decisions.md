@@ -527,7 +527,9 @@ for after Jonaki D-211. `anonrouter.rs` holds it.
   the catalog has no price, the answer still counts its tokens and a
   notice says the cost is missing.
 - Balance: `GET control.anonrouter.ai/v1/balance` needs a management key
-  (`arm_…`), read from `ANONROUTER_MANAGEMENT_KEY`; the footer shows
+  (`arm_…`). It is optional: `/login` → AnonRouter saves a key starting
+  `arm_` beside the chat key (`ar_…`) without switching provider, and
+  `ANONROUTER_MANAGEMENT_KEY` works too; logging out drops both; the footer shows
   `available_usd` as the balance. Today, month and key limit stay empty:
   AnonRouter has no endpoint for them. Not tried yet: no management key.
 - Tried with the real catalog and a fake key only; pricing an answer is
