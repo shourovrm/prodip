@@ -1,8 +1,7 @@
 //! The models a provider offers, for `/model` and `/scoped-models`.
 //! `OpenRouter`'s list is cached for a day in `<data_dir>/models.json`,
-//! because it is large and changes slowly; so is `AnonRouter`'s public
-//! catalog (`anonrouter.rs`). Other providers' short lists are fetched each
-//! time.
+//! because it is large and changes slowly; so are other providers' lists
+//! and `AnonRouter`'s public catalog (`anonrouter.rs`).
 
 use std::fs;
 use std::path::Path;
@@ -98,26 +97,26 @@ pub(crate) fn has(list: &Value, item: &str) -> bool {
         .is_some_and(|items| items.iter().any(|value| value == item))
 }
 
-/// Every model, from the cache when it is less than a day old.
+/// Every model of the client's provider, from a cache less than a day old:
+/// `models.json` for `OpenRouter`, `models-<provider>.json` for others,
+/// whose lists also change slowly but took a request on every opening.
 ///
 /// # Errors
-/// Fails when the cache cannot be read or written, or `OpenRouter` cannot
+/// Fails when the cache cannot be read or written, or the provider cannot
 /// be reached when the cache is stale.
 pub async fn all(client: &Client) -> Result<Vec<ModelInfo>> {
     if client.provider().id == ANONROUTER {
         return Ok(anonrouter::models(&anonrouter::catalog().await?));
     }
-    if !client.is_openrouter() {
-        return listed(client).await;
+    let name = if client.is_openrouter() {
+        "models.json".to_string()
+    } else {
+        format!("models-{}.json", client.provider().id)
+    };
+    let answer = cached_answer(client, &paths::data_dir()?.join(name)).await?;
+    if client.is_openrouter() {
+        return Ok(parse(&answer));
     }
-    let cache = paths::data_dir()?.join("models.json");
-    let answer = cached_answer(client, &cache).await?;
-    Ok(parse(&answer))
-}
-
-/// The models another provider lists at `GET /models`, without prices.
-async fn listed(client: &Client) -> Result<Vec<ModelInfo>> {
-    let answer = client.get_json("/models").await?;
     parse_listed(&answer).context(format!("{} sent no model list", client.provider().name))
 }
 
