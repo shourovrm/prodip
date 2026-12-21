@@ -272,14 +272,14 @@ fn scoped_items(scoped: &[String]) -> Vec<PickerItem> {
 }
 
 /// A model with its provider, context window, prices per million tokens,
-/// and a warning when it cannot call tools. Prices are `OpenRouter`'s
-/// alone; other providers give a context window at most.
+/// and a warning when it cannot call tools. Prices come from `OpenRouter`
+/// and `AnonRouter` alone; other providers give a context window at most.
 fn model_item(provider_id: &str, width: usize, model: &ModelInfo) -> PickerItem {
     let mut details = Vec::new();
     if model.context_length > 0 {
         details.push(format!("{}k", model.context_length / 1000));
     }
-    if provider_id == providers::OPENROUTER {
+    if provider_id == providers::OPENROUTER || provider_id == providers::ANONROUTER {
         details.push(format!(
             "${:.2}/${:.2} per M",
             model.prompt_price, model.completion_price

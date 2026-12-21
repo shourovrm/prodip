@@ -162,10 +162,12 @@ impl Ui {
                 .map(|account| format!("${:.2} left", account.balance)),
             StatusItem::Today => self
                 .account
-                .map(|account| format!("${:.2} today", account.today)),
+                .and_then(|account| account.today)
+                .map(|today| format!("${today:.2} today")),
             StatusItem::Month => self
                 .account
-                .map(|account| format!("${:.2} this month", account.month)),
+                .and_then(|account| account.month)
+                .map(|month| format!("${month:.2} this month")),
             StatusItem::KeyLimit => self
                 .account
                 .and_then(|account| account.key_limit_left)

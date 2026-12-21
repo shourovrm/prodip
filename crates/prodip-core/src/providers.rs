@@ -33,6 +33,7 @@ pub struct Provider {
 
 pub const OPENROUTER: &str = "openrouter";
 pub const OPENAI: &str = "openai";
+pub const ANONROUTER: &str = "anonrouter";
 
 /// Every provider, in the order `/login` lists them.
 pub const PROVIDERS: &[Provider] = &[
@@ -129,7 +130,7 @@ pub const PROVIDERS: &[Provider] = &[
         "AI_GATEWAY_API_KEY",
     ),
     with_key(
-        "anonrouter",
+        ANONROUTER,
         "AnonRouter",
         "https://api.anonrouter.ai/v1",
         "ANONROUTER_API_KEY",

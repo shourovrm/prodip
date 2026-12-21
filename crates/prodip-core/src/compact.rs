@@ -59,6 +59,16 @@ pub fn is_due(prompt_tokens: u64, context_window: u64, at_percent: u8) -> bool {
 /// Fails when `OpenRouter` cannot be reached or does not know the model,
 /// and for other providers, which do not report context windows.
 pub async fn context_window(client: &Client, model: &str) -> Result<u64> {
+    if client.provider().id == crate::providers::ANONROUTER {
+        let models = crate::anonrouter::models(&crate::anonrouter::catalog().await?);
+        let listed = models.iter().find(|listed| listed.id == model);
+        return listed
+            .map(|listed| listed.context_length)
+            .filter(|window| *window > 0)
+            .context(format!(
+                "AnonRouter's catalog gives no context window for {model}"
+            ));
+    }
     if !client.is_openrouter() {
         return Err(Error::new(format!(
             "{} does not report context windows; set compact.context_window in config.toml",

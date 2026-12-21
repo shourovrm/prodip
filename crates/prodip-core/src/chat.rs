@@ -8,10 +8,11 @@ use std::sync::Arc;
 
 use serde_json::{Value, json};
 
+use crate::anonrouter;
 use crate::client::Client;
 use crate::config::{ModelOptions, OpenRouterConfig};
 use crate::message::{Message, Part, Role, ToolCall, Usage};
-use crate::providers::Api;
+use crate::providers::{ANONROUTER, Api};
 use crate::sse::SseLines;
 use crate::tool::Tool;
 use crate::{Context, Error, Result};
@@ -40,8 +41,10 @@ pub struct Answer {
     pub message: Message,
     pub usage: Usage,
     /// The upstream provider that served the answer, as `OpenRouter`
-    /// names it, such as `"DeepInfra"`.
+    /// names it, such as `"DeepInfra"`, or `AnonRouter`'s id, such as `"munito"`.
     pub provider: Option<String>,
+    /// Why the cost of an `AnonRouter` answer is unknown, to tell the user.
+    pub price_error: Option<String>,
 }
 
 impl Client {
@@ -61,7 +64,15 @@ impl Client {
         if self.is_openrouter() {
             add_openrouter_options(&mut body, request);
         }
+        if self.provider().id == ANONROUTER {
+            anonrouter::add_options(&mut body, request);
+        }
         let mut response = self.post("/chat/completions", &body).await?;
+        let selected = response
+            .headers()
+            .get(anonrouter::SELECTED_MODEL_HEADER)
+            .and_then(|value| value.to_str().ok())
+            .map(String::from);
         let mut lines = SseLines::default();
         let mut answer = AnswerBuilder::default();
         while let Some(chunk) = response
@@ -73,7 +84,23 @@ impl Client {
                 break;
             }
         }
-        Ok(answer.finish())
+        let mut answer = answer.finish();
+        if let Some(selected) = selected {
+            price_anonrouter_answer(&mut answer, request.model, &selected).await;
+        }
+        Ok(answer)
+    }
+}
+
+/// `AnonRouter` counts tokens but sends no cost, and one model's price
+/// differs by provider, so the answer is priced at the provider its
+/// header names. A missing price leaves the cost at 0 and says why.
+async fn price_anonrouter_answer(answer: &mut Answer, model: &str, selected: &str) {
+    let provider = anonrouter::provider_of(selected);
+    answer.provider = Some(provider.to_string());
+    match anonrouter::cost(&answer.usage, model, provider).await {
+        Ok(cost) => answer.usage.cost = cost,
+        Err(error) => answer.price_error = Some(error.to_string()),
     }
 }
 
@@ -304,6 +331,7 @@ impl AnswerBuilder {
             message: Message::assistant(self.text, self.tool_calls),
             usage: self.usage,
             provider: self.provider,
+            price_error: None,
         }
     }
 }

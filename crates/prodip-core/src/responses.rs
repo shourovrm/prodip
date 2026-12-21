@@ -199,6 +199,7 @@ impl AnswerBuilder {
             message: Message::assistant(self.text, self.tool_calls),
             usage: self.usage,
             provider: None,
+            price_error: None,
         })
     }
 }

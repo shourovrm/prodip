@@ -3,6 +3,7 @@
 
 pub mod account;
 pub mod agent;
+pub mod anonrouter;
 pub mod auto_commit;
 pub mod chat;
 pub mod checkpoints;

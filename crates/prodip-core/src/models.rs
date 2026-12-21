@@ -1,7 +1,8 @@
 //! The models a provider offers, for `/model` and `/scoped-models`.
 //! `OpenRouter`'s list is cached for a day in `<data_dir>/models.json`,
-//! because it is large and changes slowly; other providers' short lists are
-//! fetched each time.
+//! because it is large and changes slowly; so is `AnonRouter`'s public
+//! catalog (`anonrouter.rs`). Other providers' short lists are fetched each
+//! time.
 
 use std::fs;
 use std::path::Path;
@@ -10,7 +11,8 @@ use std::time::Duration;
 use serde_json::Value;
 
 use crate::client::Client;
-use crate::{Context, Result, paths};
+use crate::providers::ANONROUTER;
+use crate::{Context, Result, anonrouter, paths};
 
 const CACHE_AGE: Duration = Duration::from_hours(24);
 
@@ -33,6 +35,9 @@ pub struct ModelInfo {
 /// Fails when the cache cannot be read or written, or `OpenRouter` cannot
 /// be reached when the cache is stale.
 pub async fn all(client: &Client) -> Result<Vec<ModelInfo>> {
+    if client.provider().id == ANONROUTER {
+        return Ok(anonrouter::models(&anonrouter::catalog().await?));
+    }
     if !client.is_openrouter() {
         return listed(client).await;
     }
@@ -88,16 +93,25 @@ fn listed_model(id: &str, name: &str, context_length: u64, supports_images: bool
 
 /// The `GET /models` answer, from `cache` when fresh, else fetched and saved.
 async fn cached_answer(client: &Client, cache: &Path) -> Result<Value> {
-    if is_fresh(cache)? {
-        let text = fs::read_to_string(cache).context(format!("reading {}", cache.display()))?;
-        return serde_json::from_str(&text).context(format!(
-            "parsing {}; delete it to fetch the list again",
-            cache.display()
-        ));
+    if let Some(answer) = read_fresh(cache)? {
+        return Ok(answer);
     }
     let answer = client.get_json("/models").await?;
     save(cache, &answer)?;
     Ok(answer)
+}
+
+/// The cached answer when it is less than a day old.
+pub(crate) fn read_fresh(cache: &Path) -> Result<Option<Value>> {
+    if !is_fresh(cache)? {
+        return Ok(None);
+    }
+    let text = fs::read_to_string(cache).context(format!("reading {}", cache.display()))?;
+    let answer = serde_json::from_str(&text).context(format!(
+        "parsing {}; delete it to fetch the list again",
+        cache.display()
+    ))?;
+    Ok(Some(answer))
 }
 
 fn is_fresh(cache: &Path) -> Result<bool> {
@@ -113,7 +127,7 @@ fn is_fresh(cache: &Path) -> Result<bool> {
 }
 
 /// Writes beside the cache and renames, so a crash never leaves half a file.
-fn save(cache: &Path, answer: &Value) -> Result<()> {
+pub(crate) fn save(cache: &Path, answer: &Value) -> Result<()> {
     if let Some(dir) = cache.parent() {
         fs::create_dir_all(dir).context(format!("creating {}", dir.display()))?;
     }

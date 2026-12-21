@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
 
 use crate::auto_commit::{self, Changes};
-use crate::chat::{ChatRequest, Delta};
+use crate::chat::{Answer, ChatRequest, Delta};
 use crate::checkpoints::Checkpoints;
 use crate::client::Client;
 use crate::config::{self, Config, Mode, ModelOptions, PermissionsConfig};
@@ -493,12 +493,29 @@ impl Agent {
                 events.send(event).ok();
             })
             .await?;
+        self.count_answer(&answer, &options, events)?;
+        Ok(answer.message)
+    }
+
+    /// Shows and counts an answer's tokens and cost, and remembers its route.
+    fn count_answer(
+        &mut self,
+        answer: &Answer,
+        options: &ModelOptions,
+        events: &Events,
+    ) -> Result<()> {
         events.send(Event::Usage(answer.usage)).ok();
-        self.remember_route(answer.provider, &options);
+        if let Some(error) = &answer.price_error {
+            events
+                .send(Event::Notice(format!(
+                    "This answer's cost is not counted: {error}"
+                )))
+                .ok();
+        }
+        self.remember_route(answer.provider.clone(), options);
         self.last_prompt_tokens = answer.usage.prompt_tokens;
         let model = self.model.clone();
-        self.add_usage(&model, answer.usage)?;
-        Ok(answer.message)
+        self.add_usage(&model, answer.usage)
     }
 
     /// Adds the messages from other sessions to the conversation. They are
@@ -517,10 +534,13 @@ impl Agent {
     }
 
     /// Sticks to the upstream provider of the model's first answer. Chosen
-    /// providers already pin the route; other services do not route.
+    /// providers already pin the route; only `OpenRouter` and `AnonRouter`
+    /// route.
     fn remember_route(&mut self, provider: Option<String>, options: &ModelOptions) {
         let Some(provider) = provider else { return };
-        if options.providers.is_empty() && self.client.is_openrouter() {
+        let routes = self.client.is_openrouter()
+            || self.client.provider().id == crate::providers::ANONROUTER;
+        if options.providers.is_empty() && routes {
             self.routed_providers
                 .entry(self.model.clone())
                 .or_insert(provider);

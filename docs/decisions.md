@@ -506,3 +506,29 @@ Changes D-002's "OpenRouter only for now".
 - Calls that send data out (uploads from the shell, `SendMessage`) still
   ask. A fetched address could still carry data in its query; that risk is
   accepted for reading.
+
+## D-030 · 2026-12-21 · AnonRouter's providers, prices and balance
+
+Changes D-024's "no prices, no balance" for AnonRouter alone, as asked
+for after Jonaki D-211. `anonrouter.rs` holds it.
+- Providers: `[models."<id>"] providers` and `allow_fallbacks` work as
+  on OpenRouter. They go out as `provider.order`; without fallbacks also
+  as `provider.only`, because AnonRouter answers from another provider
+  when told `allow_fallbacks: false`. Without a choice, the provider of
+  the model's first answer is asked first, as on OpenRouter (D-025), and
+  the footer shows it. `reasoning_effort` goes out as that field.
+- Prices: the public catalog (`control.anonrouter.ai/v1/catalog/models`,
+  about 2 MB, no key sent) is cached for a day. It gives `/model` names,
+  prices (the cheapest usable provider's) and context windows (the
+  smallest), so automatic compaction works without
+  `compact.context_window`. Usage carries no cost, so each answer is
+  priced at the provider the `x-anonrouter-selected-model` header names;
+  one model's prices differ more than threefold between providers. When
+  the catalog has no price, the answer still counts its tokens and a
+  notice says the cost is missing.
+- Balance: `GET control.anonrouter.ai/v1/balance` needs a management key
+  (`arm_…`), read from `ANONROUTER_MANAGEMENT_KEY`; the footer shows
+  `available_usd` as the balance. Today, month and key limit stay empty:
+  AnonRouter has no endpoint for them. Not tried yet: no management key.
+- Tried with the real catalog and a fake key only; pricing an answer is
+  covered by tests, not by a real request.

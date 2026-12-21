@@ -199,6 +199,8 @@ fn refresh_in_background(agent: &Agent, sender: &UnboundedSender<Background>) {
     tokio::spawn(async move {
         let account = if client.is_openrouter() {
             Some(account::fetch(&client).await)
+        } else if client.provider().id == prodip_core::providers::ANONROUTER {
+            anonrouter_account().await
         } else {
             None
         };
@@ -212,6 +214,17 @@ fn refresh_in_background(agent: &Agent, sender: &UnboundedSender<Background>) {
             context_window,
         });
     });
+}
+
+/// `AnonRouter`'s balance, when its management key is set.
+async fn anonrouter_account() -> Option<prodip_core::Result<Account>> {
+    let balance = prodip_core::anonrouter::balance().await.transpose()?;
+    Some(balance.map(|balance| Account {
+        balance,
+        today: None,
+        month: None,
+        key_limit_left: None,
+    }))
 }
 
 fn show_background(app: &mut App, ui: &mut Ui, update: Background) {
