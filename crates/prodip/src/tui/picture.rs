@@ -68,14 +68,23 @@ pub fn place_all(out: &mut impl Write, pictures: &[(u16, PicturePlace)]) -> io::
     Ok(())
 }
 
-/// The rows a picture of `width` by `height` pixels takes at `columns`
-/// wide, taking a cell as twice as tall as it is wide.
-pub fn rows_for(width: u32, height: u32, columns: u16) -> u16 {
-    if width == 0 {
-        return 1;
+/// The (columns, rows) a picture of `width` by `height` pixels fills at
+/// most, keeping its shape, taking a cell as twice as tall as it is wide.
+/// A tall picture reaches `max_rows` first and comes out narrower.
+pub fn fit(width: u32, height: u32, max_columns: u16, max_rows: u16) -> (u16, u16) {
+    if width == 0 || height == 0 {
+        return (max_columns, 1);
     }
-    let rows = u64::from(height) * u64::from(columns) / (u64::from(width) * 2);
-    u16::try_from(rows.max(1)).unwrap_or(u16::MAX)
+    let (width, height) = (u64::from(width), u64::from(height));
+    let rows = height * u64::from(max_columns) / (width * 2);
+    if rows <= u64::from(max_rows) {
+        return (max_columns, u16::try_from(rows.max(1)).unwrap_or(max_rows));
+    }
+    let columns = u64::from(max_rows) * 2 * width / height;
+    (
+        u16::try_from(columns.max(1)).unwrap_or(max_columns),
+        max_rows,
+    )
 }
 
 /// A picture as PNG with its width and height in pixels, converted when
@@ -116,7 +125,9 @@ mod tests {
 
     #[test]
     fn a_picture_keeps_its_shape_in_cells() {
-        assert_eq!(rows_for(800, 400, 40), 10);
-        assert_eq!(rows_for(0, 400, 40), 1);
+        assert_eq!(fit(800, 400, 40, 12), (40, 10));
+        assert_eq!(fit(1920, 1080, 32, 9), (32, 9));
+        assert_eq!(fit(900, 1950, 32, 9), (8, 9));
+        assert_eq!(fit(0, 400, 32, 9), (32, 1));
     }
 }

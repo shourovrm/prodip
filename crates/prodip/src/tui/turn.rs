@@ -21,6 +21,9 @@ use super::text::PicturePlace;
 use super::transcript::Item;
 use super::view::{PendingPermission, Ui, Window};
 
+/// The most a picture fills, in cells, so the reply under it stays on screen.
+const PICTURE_COLUMNS: u16 = 32;
+const PICTURE_ROWS: u16 = 9;
 const COMPACTED: &str = "Compacted the conversation into a summary.";
 
 /// What a run does: answer a message, or compact the conversation.
@@ -212,11 +215,15 @@ pub fn show_picture_bytes(ui: &mut Ui, bytes: &[u8]) -> io::Result<()> {
             return Ok(());
         }
     };
-    let columns = (ui.size.0 / 2).min(60);
     let id = ui.next_picture_id;
     ui.next_picture_id += 1;
     picture::transmit(id, &png)?;
-    let rows = picture::rows_for(width, height, columns).min(ui.size.1 / 2);
+    let (columns, rows) = picture::fit(
+        width,
+        height,
+        (ui.size.0 / 2).min(PICTURE_COLUMNS),
+        PICTURE_ROWS,
+    );
     ui.transcript
         .push(Item::Picture(PicturePlace { id, columns, rows }));
     Ok(())
