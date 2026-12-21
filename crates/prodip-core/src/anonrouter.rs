@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 
 use crate::chat::ChatRequest;
 use crate::message::Usage;
-use crate::models::{self, ModelInfo};
+use crate::models::{self, ModelInfo, ModelProvider, has};
 use crate::{Context, Error, Result, paths};
 
 /// Public, about 2 MB, so it is cached for a day and the key never goes there.
@@ -146,9 +146,33 @@ fn prices_of(route: &Value) -> Prices {
     }
 }
 
-fn has(list: &Value, item: &str) -> bool {
-    list.as_array()
-        .is_some_and(|items| items.iter().any(|value| value == item))
+/// The usable providers of `model`, with their own prices; a provider
+/// listed once per variant appears each time.
+#[must_use]
+pub fn providers(catalog: &Value, model: &str) -> Vec<ModelProvider> {
+    let Some(row) = catalog["models"]
+        .as_array()
+        .and_then(|rows| rows.iter().find(|row| row["id"] == model))
+    else {
+        return Vec::new();
+    };
+    let model_window = row["contextTokens"].as_u64().unwrap_or(0);
+    let mut found = Vec::new();
+    for route in usable_routes(row) {
+        let Some(tag) = route["provider"].as_str() else {
+            continue;
+        };
+        let prices = prices_of(route);
+        found.push(ModelProvider {
+            tag: tag.to_string(),
+            name: route["providerName"].as_str().unwrap_or(tag).to_string(),
+            prompt_price: prices.input,
+            completion_price: prices.output,
+            context_length: route["contextTokens"].as_u64().unwrap_or(model_window),
+            supports_tools: has(&route["features"], "tool-calling"),
+        });
+    }
+    found
 }
 
 /// The provider in a `x-anonrouter-selected-model` value.
@@ -271,6 +295,15 @@ mod tests {
         assert!((model.prompt_price - 0.051).abs() < 1e-9);
         assert_eq!(model.context_length, 1_048_576);
         assert!(model.supports_tools && model.supports_images);
+    }
+
+    #[test]
+    fn a_models_providers_leave_out_encrypted_routes() {
+        let found = providers(&catalog_sample(), "z-ai/glm-5.3-flash");
+        let tags: Vec<&str> = found.iter().map(|provider| provider.tag.as_str()).collect();
+        assert_eq!(tags, ["deepinfra", "munito"]);
+        assert_eq!(found[1].context_length, 1_048_576);
+        assert!(providers(&catalog_sample(), "missing/model").is_empty());
     }
 
     #[test]

@@ -12,7 +12,7 @@ use serde_json::Value;
 
 use crate::client::Client;
 use crate::providers::ANONROUTER;
-use crate::{Context, Result, anonrouter, paths};
+use crate::{Context, Error, Result, anonrouter, paths};
 
 const CACHE_AGE: Duration = Duration::from_hours(24);
 
@@ -27,6 +27,75 @@ pub struct ModelInfo {
     pub completion_price: f64,
     pub supports_tools: bool,
     pub supports_images: bool,
+}
+
+/// One provider of a model, for `/providers`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ModelProvider {
+    /// The name requests use, such as `deepinfra/fp4` or `munito`.
+    pub tag: String,
+    pub name: String,
+    /// Dollars per million tokens.
+    pub prompt_price: f64,
+    pub completion_price: f64,
+    pub context_length: u64,
+    pub supports_tools: bool,
+}
+
+/// The providers that serve `model` on `OpenRouter` or `AnonRouter`,
+/// cheapest first, each once.
+///
+/// # Errors
+/// Fails for providers that do not route, or when the list cannot be read.
+pub async fn providers_of(client: &Client, model: &str) -> Result<Vec<ModelProvider>> {
+    let mut found = if client.provider().id == ANONROUTER {
+        anonrouter::providers(&anonrouter::catalog().await?, model)
+    } else if client.is_openrouter() {
+        let answer = client
+            .get_json(&format!("/models/{model}/endpoints"))
+            .await?;
+        openrouter_providers(&answer)
+    } else {
+        return Err(Error::new(format!(
+            "{} has no providers to choose between",
+            client.provider().name
+        )));
+    };
+    found.sort_by(|a, b| {
+        (a.prompt_price + a.completion_price).total_cmp(&(b.prompt_price + b.completion_price))
+    });
+    let mut seen = std::collections::BTreeSet::new();
+    found.retain(|provider| seen.insert(provider.tag.clone()));
+    Ok(found)
+}
+
+fn openrouter_providers(answer: &Value) -> Vec<ModelProvider> {
+    let Some(endpoints) = answer["data"]["endpoints"].as_array() else {
+        return Vec::new();
+    };
+    let mut found = Vec::new();
+    for endpoint in endpoints {
+        let Some(tag) = endpoint["tag"].as_str() else {
+            continue;
+        };
+        found.push(ModelProvider {
+            tag: tag.to_string(),
+            name: endpoint["provider_name"]
+                .as_str()
+                .unwrap_or(tag)
+                .to_string(),
+            prompt_price: per_million(&endpoint["pricing"]["prompt"]),
+            completion_price: per_million(&endpoint["pricing"]["completion"]),
+            context_length: endpoint["context_length"].as_u64().unwrap_or(0),
+            supports_tools: has(&endpoint["supported_parameters"], "tools"),
+        });
+    }
+    found
+}
+
+pub(crate) fn has(list: &Value, item: &str) -> bool {
+    list.as_array()
+        .is_some_and(|items| items.iter().any(|value| value == item))
 }
 
 /// Every model, from the cache when it is less than a day old.
@@ -145,10 +214,6 @@ fn parse(answer: &Value) -> Vec<ModelInfo> {
 
 fn model_info(model: &Value) -> Option<ModelInfo> {
     let id = model["id"].as_str()?.to_string();
-    let has = |list: &Value, item: &str| {
-        list.as_array()
-            .is_some_and(|items| items.iter().any(|value| value == item))
-    };
     Some(ModelInfo {
         name: model["name"].as_str().unwrap_or(&id).to_string(),
         context_length: model["context_length"].as_u64().unwrap_or(0),
@@ -208,6 +273,24 @@ mod tests {
         assert!((model.prompt_price - 0.3).abs() < 1e-9);
         assert!((model.completion_price - 1.2).abs() < 1e-9);
         assert!(model.supports_tools && model.supports_images);
+    }
+
+    #[test]
+    fn openrouter_providers_come_from_the_endpoints() {
+        let answer = serde_json::json!({ "data": { "endpoints": [
+            { "tag": "fireworks/spot", "provider_name": "Fireworks", "context_length": 1000,
+              "pricing": { "prompt": "0.0000001", "completion": "0.0000002" },
+              "supported_parameters": ["tools"] },
+            { "provider_name": "no tag" },
+        ] } });
+        let found = openrouter_providers(&answer);
+        assert_eq!(found.len(), 1);
+        assert_eq!(
+            (found[0].tag.as_str(), found[0].name.as_str()),
+            ("fireworks/spot", "Fireworks")
+        );
+        assert!((found[0].completion_price - 0.2).abs() < 1e-9);
+        assert!(found[0].supports_tools);
     }
 
     #[tokio::test]

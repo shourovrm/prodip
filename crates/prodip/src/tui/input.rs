@@ -315,7 +315,7 @@ fn on_window_key(app: &mut App, ui: &mut Ui, action: Action) -> Next {
             Action::HistoryBack => picker.up(),
             Action::HistoryForward => picker.down(),
             Action::Insert(' ') | Action::Submit if picker.is_multi() => picker.toggle(),
-            Action::Save => slash::save_marks(ui),
+            Action::Save => slash::save_marks(app, ui),
             Action::Insert(character) => picker.type_char(character),
             Action::Backspace => picker.backspace(),
             Action::Submit => return slash::picked(app, ui),

@@ -20,6 +20,10 @@ pub const BUILT_IN: &[(&str, &str)] = &[
     ("logout", "forget a saved login"),
     ("provider", "switch to a provider you have a key for"),
     (
+        "providers",
+        "choose which providers serve this model (OpenRouter, AnonRouter)",
+    ),
+    (
         "undo",
         "put the files back as they were before the last change",
     ),

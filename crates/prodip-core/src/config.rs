@@ -519,14 +519,24 @@ pub fn remove_local_allow_rule(project_dir: &Path, rule: &str) -> Result<bool> {
 /// # Errors
 /// Fails when the file cannot be read, parsed or written.
 pub fn set_user_value(dotted_key: &str, value: Value) -> Result<()> {
+    let keys: Vec<&str> = dotted_key.split('.').collect();
+    set_user_value_at(&keys, value)
+}
+
+/// Like [`set_user_value`], with the names given apart, for a name that
+/// holds dots itself, as in `["models", "z-ai/glm-5.3-flash", "providers"]`.
+///
+/// # Errors
+/// Fails when the file cannot be read, parsed or written, or a name on the
+/// way is not a table.
+pub fn set_user_value_at(keys: &[&str], value: Value) -> Result<()> {
     let path = paths::config_dir()?.join("config.toml");
     update_file(&path, |table| {
-        let mut keys: Vec<&str> = dotted_key.split('.').collect();
-        let last = keys.pop().context("an empty setting name")?;
+        let (last, keys) = keys.split_last().context("an empty setting name")?;
         let mut current = table;
         for key in keys {
             current = current
-                .entry(key)
+                .entry(key.to_string())
                 .or_insert_with(|| Value::Table(Table::new()))
                 .as_table_mut()
                 .context(format!("[{key}] is not a table"))?;

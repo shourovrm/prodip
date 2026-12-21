@@ -10,7 +10,7 @@ use std::time::SystemTime;
 use prodip_core::client::Client;
 use prodip_core::config::{self, Value};
 use prodip_core::message::Message;
-use prodip_core::models::{self, ModelInfo};
+use prodip_core::models::{self, ModelInfo, ModelProvider};
 use prodip_core::providers::{self, Provider};
 use prodip_core::session::{self, Session};
 use prodip_core::{memory, permissions, prompt};
@@ -49,6 +49,7 @@ pub fn run(app: &mut App, ui: &mut Ui, line: &str) -> Next {
         "init" => return send_as_user(ui, "/init", prompt::INIT_PROMPT),
         "model" if arguments.is_empty() => return Next::OpenModels(Purpose::Model),
         "scoped-models" => return Next::OpenModels(Purpose::ScopedModels),
+        "providers" => return Next::OpenModels(Purpose::ModelProviders),
         "login" => login::open_login_list(ui),
         "logout" => login::open_logout_list(ui),
         "provider" => login::open_provider_list(ui),
@@ -183,6 +184,10 @@ fn choose_model(app: &mut App, ui: &mut Ui, entry: &str) {
 /// with a login or a key. Background models are `OpenRouter` ids, so that
 /// list is `OpenRouter`'s alone. Each row starts with its provider.
 pub async fn open_model_list(app: &App, ui: &mut Ui, purpose: Purpose) {
+    if purpose == Purpose::ModelProviders {
+        open_provider_choice(app, ui).await;
+        return;
+    }
     if purpose == Purpose::BackgroundModel && !app.agent.client.is_openrouter() {
         ui.flash("Background models are for OpenRouter; /provider switches back");
         return;
@@ -295,13 +300,77 @@ fn model_item(provider_id: &str, width: usize, model: &ModelInfo) -> PickerItem 
     }
 }
 
-/// Ctrl+S in `/scoped-models`: saves the marks; the list stays open.
-pub fn save_marks(ui: &mut Ui) {
-    let Some(Window::Picker(picker, Purpose::ScopedModels)) = &ui.window else {
+/// `/providers`: the current model's providers, cheapest first, marked as
+/// the config has them. Marked ones are tried in this order.
+async fn open_provider_choice(app: &App, ui: &mut Ui) {
+    ui.flash("Loading the providers…");
+    // The flash is only seen if this draw happens before the fetch.
+    let _ = ui.draw();
+    let model = &app.agent.model;
+    let found = match models::providers_of(&app.agent.client, model).await {
+        Ok(found) => found,
+        Err(error) => {
+            ui.transcript.push(Item::Error(format!(
+                "could not list the providers: {error}"
+            )));
+            return;
+        }
+    };
+    let width = found
+        .iter()
+        .map(|provider| provider.tag.len())
+        .max()
+        .unwrap_or(0);
+    let items = found
+        .iter()
+        .map(|provider| provider_item(provider, width))
+        .collect();
+    let chosen = ui
+        .config
+        .models
+        .get(model)
+        .map(|options| options.providers.clone())
+        .unwrap_or_default();
+    let title = format!("Providers for {model}, tried from the top");
+    ui.window = Some(Window::Picker(
+        Picker::multi(&title, items, &chosen),
+        Purpose::ModelProviders,
+    ));
+}
+
+/// `deepinfra/fp4  DeepInfra` with its prices per million tokens, its
+/// context window and a warning when it cannot call tools.
+fn provider_item(provider: &ModelProvider, width: usize) -> PickerItem {
+    let mut details = vec![format!(
+        "${:.3}/${:.3} per M",
+        provider.prompt_price, provider.completion_price
+    )];
+    if provider.context_length > 0 {
+        details.push(format!("{}k", provider.context_length / 1000));
+    }
+    if !provider.supports_tools {
+        details.push("no tools".to_string());
+    }
+    PickerItem {
+        key: provider.tag.clone(),
+        label: format!("{:<width$}  {}", provider.tag, provider.name),
+        detail: details.join(" · "),
+    }
+}
+
+/// Ctrl+S in `/scoped-models` or `/providers`: saves the marks; the list
+/// stays open.
+pub fn save_marks(app: &mut App, ui: &mut Ui) {
+    let Some(Window::Picker(picker, purpose)) = &ui.window else {
         return;
     };
-    let chosen = picker.chosen();
-    if !save_scoped_models(ui, chosen) {
+    let (chosen, purpose) = (picker.chosen(), *purpose);
+    let saved = match purpose {
+        Purpose::ScopedModels => save_scoped_models(ui, chosen),
+        Purpose::ModelProviders => save_model_providers(app, ui, chosen),
+        _ => return,
+    };
+    if !saved {
         return;
     }
     if let Some(Window::Picker(picker, _)) = &mut ui.window {
@@ -326,7 +395,7 @@ pub fn picked(app: &mut App, ui: &mut Ui) -> Next {
         Purpose::Logout => login::picked_logout(app, ui, &key),
         Purpose::Provider => return login::picked_provider(app, ui, &key),
         Purpose::Rewind => return Next::Rewind(rewind::Job::Restore(key)),
-        Purpose::ScopedModels => {}
+        Purpose::ScopedModels | Purpose::ModelProviders => {}
     }
     Next::Wait
 }
@@ -342,6 +411,23 @@ fn save_scoped_models(ui: &mut Ui, chosen: Vec<String>) -> bool {
         return false;
     }
     ui.config.scoped_models = chosen;
+    true
+}
+
+/// Saves the providers as the current model's `providers` and uses them
+/// from the next request; false when saving failed, which is reported.
+fn save_model_providers(app: &mut App, ui: &mut Ui, chosen: Vec<String>) -> bool {
+    let model = app.agent.model.clone();
+    let values = chosen.iter().cloned().map(Value::String).collect();
+    let keys = ["models", model.as_str(), "providers"];
+    if let Err(error) = config::set_user_value_at(&keys, Value::Array(values)) {
+        ui.transcript.push(Item::Error(format!(
+            "could not save the providers: {error}"
+        )));
+        return false;
+    }
+    ui.config.models.entry(model).or_default().providers = chosen;
+    app.agent.config = Arc::new(ui.config.clone());
     true
 }
 
