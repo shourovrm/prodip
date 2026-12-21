@@ -129,6 +129,12 @@ pub const PROVIDERS: &[Provider] = &[
         "AI_GATEWAY_API_KEY",
     ),
     with_key(
+        "anonrouter",
+        "AnonRouter",
+        "https://api.anonrouter.ai/v1",
+        "ANONROUTER_API_KEY",
+    ),
+    with_key(
         "moonshotai",
         "Moonshot AI",
         "https://api.moonshot.ai/v1",

@@ -360,7 +360,7 @@ amendment does. It replaces the build-with-exa skill.
 
 Changes D-002's "OpenRouter only for now".
 
-- `/login` lists 24 providers (`providers.rs`). OpenRouter and OpenAI sign in
+- `/login` lists 25 providers (`providers.rs`; AnonRouter added 2026-12-21). OpenRouter and OpenAI sign in
   in the browser; the rest take a pasted API key, shown as dots. Logins are
   saved in `<data_dir>/credentials.json`, mode 0600. A saved login wins over
   the provider's environment variable. `/logout` forgets one; `/provider`
