@@ -1,16 +1,14 @@
 //! The footer under the input: a line for what is running, then the status
-//! bar, one line of parts split by pipes as in Claude Code's bar:
-//! provider | model · effort | folder ⎇ branch | context | agents |
-//! sessions | mode | money.
+//! bar: `model · effort  provider  folder ⎇ branch` on the left and
+//! `context  mode  money` at the right edge. Subagents and other sessions
+//! are in the dashboard, not here.
 
-use std::fmt::Write;
 use std::path::{Path, PathBuf};
 
 use crossterm::style::Color;
 use prodip_core::config::StatusItem;
-use prodip_core::peers::PeerState;
 
-use super::text::{ACCENT, ADDED, BORDER, CLAY, DIM, ERROR, Line, Style};
+use super::text::{ACCENT, ADDED, BORDER, CLAY, DIM, ERROR, Line, Style, display_width, wrap_line};
 use super::view::{Ui, mode_name, spread};
 
 const TEAL: Color = Color::Rgb {
@@ -20,77 +18,73 @@ const TEAL: Color = Color::Rgb {
 };
 const SPINNER: [char; 4] = ['◐', '◓', '◑', '◒'];
 const SPARK: [char; 8] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
-const SEPARATOR: &str = " | ";
+const GAP: &str = "  ";
 
 impl Ui {
     /// The activity line, then the status bar.
     pub(super) fn footer(&self, columns: usize) -> Vec<Line> {
-        vec![self.activity_line(columns), self.status_bar()]
+        vec![self.activity_line(columns), self.status_bar(columns)]
     }
 
-    fn status_bar(&self) -> Line {
-        let shows = |item: StatusItem| self.config.statusline.show.contains(&item);
+    /// What you work with on the left, what it costs on the right edge.
+    /// The right side is laid out first, so a narrow window cuts the folder,
+    /// then the provider, never the context, mode or money.
+    fn status_bar(&self, columns: usize) -> Line {
+        let right = self.status_right();
+        let room = columns.saturating_sub(display_width(&right.text()) + 2);
+        let mut line = cut(&self.status_left(), room);
+        let gap =
+            columns.saturating_sub(display_width(&line.text()) + display_width(&right.text()));
+        line.push(&" ".repeat(gap), Style::default());
+        line.spans.extend(right.spans);
+        line
+    }
+
+    fn status_left(&self) -> Line {
         let mut parts = Vec::new();
-        if shows(StatusItem::Model) {
+        if self.shows(StatusItem::Model) {
+            parts.push((self.model_and_effort(), CLAY));
             let provider = match &self.routed_provider {
                 Some(upstream) => format!("{} → {upstream}", self.config.provider),
                 None => self.config.provider.clone(),
             };
             parts.push((provider, TEAL));
-            parts.push((self.model_and_effort(), CLAY));
         }
         parts.push((self.place(), BORDER));
-        if shows(StatusItem::Context) {
+        spaced(&parts)
+    }
+
+    fn status_right(&self) -> Line {
+        let mut parts = Vec::new();
+        if self.shows(StatusItem::Context) {
             parts.push((self.context_text(), self.context_color()));
         }
-        let running = super::agents::running(self);
-        if running > 0 {
-            parts.push((format!("agents ◐ {running}"), BORDER));
-        }
-        if !self.other_sessions.is_empty() {
-            parts.push((self.sessions_text(), BORDER));
-        }
-        if shows(StatusItem::Mode) {
+        if self.shows(StatusItem::Mode) {
             parts.push((mode_name(self.mode).to_string(), ACCENT));
         }
-        // Last, as the longest part and the first to be cut on a narrow window.
         let money = self.money();
         if !money.is_empty() {
             parts.push((money, ADDED));
         }
-        let mut line = Line::default();
-        for (index, (text, color)) in parts.iter().enumerate() {
-            if index > 0 {
-                line.push(SEPARATOR, Style::color(DIM));
-            }
-            line.push(text, Style::color(*color));
-        }
-        line
+        spaced(&parts)
     }
 
-    /// `sessions 2◐ 1?`: the other sessions working and waiting for an answer.
-    fn sessions_text(&self) -> String {
-        let working = self.sessions_in(PeerState::Working);
-        let waiting = self.sessions_in(PeerState::Waiting);
-        let idle = self.other_sessions.len() - working - waiting;
-        let mut text = "sessions".to_string();
-        for (count, mark) in [(working, "◐"), (waiting, "?"), (idle, "·")] {
-            if count > 0 {
-                let _ = write!(text, " {count}{mark}");
-            }
-        }
-        text
+    fn shows(&self, item: StatusItem) -> bool {
+        self.config.statusline.show.contains(&item)
     }
 
+    /// The model without its vendor (`qwen/`), which the provider and
+    /// the name itself already make plain, and its effort.
     fn model_and_effort(&self) -> String {
+        let name = self.model.rsplit('/').next().unwrap_or(&self.model);
         let effort = self
             .config
             .models
             .get(&self.model)
             .and_then(|options| options.reasoning_effort.as_deref());
         match effort {
-            Some(effort) => format!("{} · {effort}", self.model),
-            None => self.model.clone(),
+            Some(effort) => format!("{name} · {effort}"),
+            None => name.to_string(),
         }
     }
 
@@ -107,13 +101,13 @@ impl Ui {
         }
     }
 
-    /// `ctx ▃ 41%`, or the token count while the window is unknown. `~`
+    /// `▃ 41%`, or the token count while the window is unknown. `~`
     /// marks an estimate made before the first answer.
     fn context_text(&self) -> String {
         let estimate = if self.tokens_estimated { "~" } else { "" };
         match self.context_percent() {
-            Some(percent) => format!("ctx {} {estimate}{percent}%", spark(percent)),
-            None => format!("ctx {estimate}{} tokens", self.prompt_tokens),
+            Some(percent) => format!("{} {estimate}{percent}%", spark(percent)),
+            None => format!("{estimate}{} tokens", self.prompt_tokens),
         }
     }
 
@@ -142,6 +136,8 @@ impl Ui {
         }
     }
 
+    /// The balance where the service reports one, else what this session
+    /// spent, then any of today, month and key limit the config asks for.
     fn money(&self) -> String {
         let mut items = Vec::new();
         for item in &self.config.statusline.show {
@@ -151,11 +147,12 @@ impl Ui {
     }
 
     fn money_item(&self, item: StatusItem) -> Option<String> {
+        let balance_shown = self.shows(StatusItem::Balance) && self.account.is_some();
         match item {
-            // Providers other than OpenRouter report no prices, so a cost of
-            // $0 would mislead; it shows once something was spent.
-            StatusItem::Cost if self.account.is_some() || self.total_cost > 0.0 => {
-                Some(format!("${:.2} session", self.total_cost))
+            // Providers other than OpenRouter and AnonRouter report no prices,
+            // so a cost of $0 would mislead; it shows once something was spent.
+            StatusItem::Cost if !balance_shown && self.total_cost > 0.0 => {
+                Some(format!("${:.2} spent", self.total_cost))
             }
             StatusItem::Balance => self
                 .account
@@ -167,11 +164,11 @@ impl Ui {
             StatusItem::Month => self
                 .account
                 .and_then(|account| account.month)
-                .map(|month| format!("${month:.2} this month")),
+                .map(|month| format!("${month:.2} month")),
             StatusItem::KeyLimit => self
                 .account
                 .and_then(|account| account.key_limit_left)
-                .map(|left| format!("${left:.2} key limit left")),
+                .map(|left| format!("${left:.2} limit")),
             StatusItem::Cost | StatusItem::Model | StatusItem::Mode | StatusItem::Context => None,
         }
     }
@@ -198,6 +195,28 @@ impl Ui {
         let title = self.title.clone().unwrap_or_default();
         spread(&parts.join(" · "), &title, columns, Style::color(DIM))
     }
+}
+
+/// Parts in their colours, two spaces apart.
+fn spaced(parts: &[(String, Color)]) -> Line {
+    let mut line = Line::default();
+    for (index, (text, color)) in parts.iter().enumerate() {
+        if index > 0 {
+            line.push(GAP, Style::default());
+        }
+        line.push(text, Style::color(*color));
+    }
+    line
+}
+
+/// The line cut to `limit` columns, with an ellipsis when cut.
+fn cut(line: &Line, limit: usize) -> Line {
+    if display_width(&line.text()) <= limit {
+        return line.clone();
+    }
+    let mut kept = wrap_line(line, limit.saturating_sub(1).max(1), 0).swap_remove(0);
+    kept.push("…", Style::color(DIM));
+    kept
 }
 
 /// One block whose height shows a share from 0 to 100.
@@ -261,22 +280,30 @@ mod tests {
     }
 
     #[test]
-    fn the_status_bar_joins_its_parts_with_pipes() {
+    fn the_status_bar_keeps_the_right_side_and_cuts_the_left() {
         let config = Config::default();
         let mut ui = Ui::new(
             (80, 24),
             &config,
-            "qwen/qwen4".to_string(),
+            "deepseek/deepseek-v4.1-flash-uncensored".to_string(),
             PathBuf::from("/x/repos/prodip"),
         );
         ui.branch = Some("main".to_string());
         ui.context_window = Some(1000);
         ui.prompt_tokens = 410;
         ui.tokens_estimated = false;
-        let text = ui.status_bar().text();
+        let wide = ui.status_bar(100).text();
         assert!(
-            text.starts_with("openrouter | qwen/qwen4 | prodip ⎇ main | ctx ▃ 41%"),
-            "{text}"
+            wide.starts_with("deepseek-v4.1-flash-uncensored  openrouter  prodip ⎇ main"),
+            "{wide}"
         );
+        assert!(wide.ends_with("▃ 41%  auto"), "{wide}");
+        assert_eq!(display_width(&wide), 100);
+        let narrow = ui.status_bar(50).text();
+        assert!(
+            narrow.starts_with("deepseek-v4.1-flash-uncensored  open…"),
+            "{narrow}"
+        );
+        assert!(narrow.ends_with("▃ 41%  auto"), "{narrow}");
     }
 }

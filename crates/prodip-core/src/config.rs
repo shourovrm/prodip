@@ -150,7 +150,6 @@ impl Default for StatusLineConfig {
                 StatusItem::Context,
                 StatusItem::Cost,
                 StatusItem::Balance,
-                StatusItem::Month,
             ],
         }
     }

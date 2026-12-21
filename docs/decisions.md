@@ -434,11 +434,16 @@ Changes D-002's "OpenRouter only for now".
 
 ## D-026 · 2026-12-20 · Status bar, blocks, dashboards, install
 
-- The footer is one status bar split by pipes, as in Claude Code's: the
-  provider (with `→ upstream` once routing sticks), the model and effort,
-  the folder and git branch (read from `.git/HEAD`, no process), a context
-  spark coloured against the compaction threshold, running subagents, other
-  sessions, the mode, and money last, since it is the first part cut.
+- The footer is one status bar in two halves (changed 2026-12-21 from one
+  line split by pipes, which ran past 120 columns). Left: the model without
+  its vendor prefix and its effort, the provider (with `→ upstream` once
+  routing sticks), the folder and git branch (read from `.git/HEAD`, no
+  process). Right edge: a context spark coloured against the compaction
+  threshold, the mode, and the money. The right half is laid out first, so
+  a narrow window cuts the left with "…". Money is the balance where the
+  service reports one, else what the session spent; today, month and key
+  limit show only when `[statusline] show` asks. Subagents and other
+  sessions are left to the dashboard.
 - Tool output past three lines and diffs past twelve are cut to a preview;
   a click on the block, or Ctrl+O for the latest, opens all of it in a
   window above the input.
