@@ -54,6 +54,8 @@ pub struct App {
     pub banner: Vec<Line>,
     pub peers: sessions::Peers,
     pub peer_events: UnboundedReceiver<sessions::PeerEvent>,
+    /// The scoped-model entry whose providers `/providers` shows.
+    pub providers_entry: String,
 }
 
 /// What the idle loop does after a key.
@@ -64,6 +66,8 @@ pub enum Next {
     Compact(String),
     /// A model list, which may have to be fetched first.
     OpenModels(view::Purpose),
+    /// The providers of a scoped-model entry, fetched first.
+    OpenProviders(String),
     /// A browser sign-in, waited for until it ends or Esc cancels it.
     SignIn(&'static prodip_core::providers::Provider),
     /// `/undo` or `/rewind`.
@@ -163,6 +167,11 @@ async fn act(
             Next::Quit => return Ok(false),
             Next::OpenModels(purpose) => {
                 slash::open_model_list(app, ui, purpose).await;
+                ui.draw()?;
+                return Ok(true);
+            }
+            Next::OpenProviders(entry) => {
+                slash::open_provider_choice(app, ui, &entry).await;
                 ui.draw()?;
                 return Ok(true);
             }

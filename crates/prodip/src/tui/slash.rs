@@ -49,7 +49,7 @@ pub fn run(app: &mut App, ui: &mut Ui, line: &str) -> Next {
         "init" => return send_as_user(ui, "/init", prompt::INIT_PROMPT),
         "model" if arguments.is_empty() => return Next::OpenModels(Purpose::Model),
         "scoped-models" => return Next::OpenModels(Purpose::ScopedModels),
-        "providers" => return Next::OpenModels(Purpose::ModelProviders),
+        "providers" => return open_provider_models(app, ui),
         "login" => login::open_login_list(ui),
         "logout" => login::open_logout_list(ui),
         "provider" => login::open_provider_list(ui),
@@ -184,10 +184,6 @@ fn choose_model(app: &mut App, ui: &mut Ui, entry: &str) {
 /// with a login or a key. Background models are `OpenRouter` ids, so that
 /// list is `OpenRouter`'s alone. Each row starts with its provider.
 pub async fn open_model_list(app: &App, ui: &mut Ui, purpose: Purpose) {
-    if purpose == Purpose::ModelProviders {
-        open_provider_choice(app, ui).await;
-        return;
-    }
     if purpose == Purpose::BackgroundModel && !app.agent.client.is_openrouter() {
         ui.flash("Background models are for OpenRouter; /provider switches back");
         return;
@@ -300,18 +296,53 @@ fn model_item(provider_id: &str, width: usize, model: &ModelInfo) -> PickerItem 
     }
 }
 
-/// `/providers`: the current model's providers, cheapest first, marked as
-/// the config has them. Marked ones are tried in this order.
-async fn open_provider_choice(app: &App, ui: &mut Ui) {
+/// `/providers`: the models of `/model` whose service routes between
+/// providers (`OpenRouter`, `AnonRouter`), the current one first. With one
+/// such model its providers open at once.
+fn open_provider_models(app: &App, ui: &mut Ui) -> Next {
+    let current = providers::scoped_entry(app.agent.client.provider().id, &app.agent.model);
+    let mut entries = vec![current];
+    entries.extend(ui.config.scoped_models.iter().cloned());
+    let mut seen = std::collections::BTreeSet::new();
+    entries.retain(|entry| routes(entry) && seen.insert(entry.clone()));
+    match entries.as_slice() {
+        [] => {
+            ui.flash("Only OpenRouter and AnonRouter models have providers to choose");
+            Next::Wait
+        }
+        [only] => Next::OpenProviders(only.clone()),
+        _ => {
+            let picker = Picker::single(
+                "Choose the providers of which model?",
+                scoped_items(&entries),
+            );
+            ui.window = Some(Window::Picker(picker, Purpose::ProviderModels));
+            Next::Wait
+        }
+    }
+}
+
+fn routes(entry: &str) -> bool {
+    let (provider_id, _) = providers::scoped_model(entry);
+    provider_id == providers::OPENROUTER || provider_id == providers::ANONROUTER
+}
+
+/// A scoped-model entry's providers, cheapest first, marked as the config
+/// has them. Marked ones are tried from the top.
+pub async fn open_provider_choice(app: &mut App, ui: &mut Ui, entry: &str) {
     ui.flash("Loading the providers…");
     // The flash is only seen if this draw happens before the fetch.
     let _ = ui.draw();
-    let model = &app.agent.model;
-    let found = match models::providers_of(&app.agent.client, model).await {
+    let (provider_id, model) = providers::scoped_model(entry);
+    let found = match client_for(app, ui, provider_id) {
+        Ok(client) => models::providers_of(&client, model).await,
+        Err(error) => Err(error),
+    };
+    let found = match found {
         Ok(found) => found,
         Err(error) => {
             ui.transcript.push(Item::Error(format!(
-                "could not list the providers: {error}"
+                "could not list the providers of {entry}: {error}"
             )));
             return;
         }
@@ -328,14 +359,23 @@ async fn open_provider_choice(app: &App, ui: &mut Ui) {
     let chosen = ui
         .config
         .models
-        .get(model)
+        .get(entry)
         .map(|options| options.providers.clone())
         .unwrap_or_default();
-    let title = format!("Providers for {model}, tried from the top");
+    let title = format!("Providers for {entry}, tried from the top");
+    app.providers_entry = entry.to_string();
     ui.window = Some(Window::Picker(
         Picker::multi(&title, items, &chosen),
         Purpose::ModelProviders,
     ));
+}
+
+/// The session's client when it is `provider_id`'s, else a new one.
+fn client_for(app: &App, ui: &Ui, provider_id: &str) -> prodip_core::Result<Client> {
+    if provider_id == app.agent.client.provider().id {
+        return Ok(app.agent.client.clone());
+    }
+    Client::for_provider(provider_id, &ui.config)
 }
 
 /// `deepinfra/fp4  DeepInfra` with its prices per million tokens, its
@@ -395,6 +435,7 @@ pub fn picked(app: &mut App, ui: &mut Ui) -> Next {
         Purpose::Logout => login::picked_logout(app, ui, &key),
         Purpose::Provider => return login::picked_provider(app, ui, &key),
         Purpose::Rewind => return Next::Rewind(rewind::Job::Restore(key)),
+        Purpose::ProviderModels => return Next::OpenProviders(key),
         Purpose::ScopedModels | Purpose::ModelProviders => {}
     }
     Next::Wait
@@ -414,19 +455,19 @@ fn save_scoped_models(ui: &mut Ui, chosen: Vec<String>) -> bool {
     true
 }
 
-/// Saves the providers as the current model's `providers` and uses them
-/// from the next request; false when saving failed, which is reported.
+/// Saves the providers as the model's `providers` and uses them from the
+/// next request; false when saving failed, which is reported.
 fn save_model_providers(app: &mut App, ui: &mut Ui, chosen: Vec<String>) -> bool {
-    let model = app.agent.model.clone();
+    let entry = app.providers_entry.clone();
     let values = chosen.iter().cloned().map(Value::String).collect();
-    let keys = ["models", model.as_str(), "providers"];
+    let keys = ["models", entry.as_str(), "providers"];
     if let Err(error) = config::set_user_value_at(&keys, Value::Array(values)) {
         ui.transcript.push(Item::Error(format!(
             "could not save the providers: {error}"
         )));
         return false;
     }
-    ui.config.models.entry(model).or_default().providers = chosen;
+    ui.config.models.entry(entry).or_default().providers = chosen;
     app.agent.config = Arc::new(ui.config.clone());
     true
 }

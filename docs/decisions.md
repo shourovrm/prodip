@@ -534,9 +534,14 @@ for after Jonaki D-211. `anonrouter.rs` holds it.
   AnonRouter has no endpoint for them. Not tried yet: no management key.
 - Tried with the real catalog and a fake key only; pricing an answer is
   covered by tests, not by a real request.
-- `/providers` lists the current model's providers on OpenRouter (its
-  endpoints list) or AnonRouter (the catalog), cheapest first, with
-  prices, context window and a "no tools" warning. Space or Enter marks,
-  Ctrl+S saves the marks as `[models."<id>"] providers` in the user
-  config and uses them from the next request; marked ones are tried from
-  the top. `allow_fallbacks` stays a config setting.
+- `/providers` first asks which model: the current one and the scoped
+  models of `/model` that run on OpenRouter or AnonRouter (with one, it
+  skips the question). It then lists that model's providers (OpenRouter's
+  endpoints list, AnonRouter's catalog), cheapest first, with prices,
+  context window and a "no tools" warning. Space or Enter marks, Ctrl+S
+  saves the marks as that model's default providers and uses them from the
+  next request; marked ones are tried from the top. Settings are named
+  like scoped models: `[models."<id>"]` on OpenRouter,
+  `[models."anonrouter:<id>"]` on AnonRouter, because the two name the
+  same model's providers differently. `allow_fallbacks` stays a config
+  setting.

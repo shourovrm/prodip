@@ -375,6 +375,18 @@ pub struct McpServerConfig {
 }
 
 impl Config {
+    /// The settings of `model` at `provider_id`, named as scoped models
+    /// are: `[models."<id>"]` on `OpenRouter`, `[models."<provider>:<id>"]`
+    /// elsewhere, since `AnonRouter` has models of the same id whose
+    /// providers have other names.
+    #[must_use]
+    pub fn model_options(&self, provider_id: &str, model: &str) -> ModelOptions {
+        self.models
+            .get(&crate::providers::scoped_entry(provider_id, model))
+            .cloned()
+            .unwrap_or_default()
+    }
+
     /// Reads the user's config and, when `trusted`, the project's.
     ///
     /// # Errors

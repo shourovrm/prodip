@@ -104,6 +104,7 @@ async fn interactive(choice: SessionChoice) -> Result<()> {
         banner,
         peers,
         peer_events,
+        providers_entry: String::new(),
     };
     tui::run(app).await?;
     Ok(())

@@ -471,10 +471,7 @@ impl Agent {
         conversation.extend(self.messages.iter().cloned());
         let options = self
             .config
-            .models
-            .get(&self.model)
-            .cloned()
-            .unwrap_or_else(ModelOptions::default);
+            .model_options(self.client.provider().id, &self.model);
         let request = ChatRequest {
             model: &self.model,
             messages: &conversation,
