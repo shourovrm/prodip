@@ -295,17 +295,25 @@ fn model_item(provider_id: &str, width: usize, model: &ModelInfo) -> PickerItem 
     }
 }
 
-/// Enter in a list: acts on the choice and closes the list. The scoped
-/// models list stays open after saving, until Esc.
+/// Ctrl+S in `/scoped-models`: saves the marks; the list stays open.
+pub fn save_marks(ui: &mut Ui) {
+    let Some(Window::Picker(picker, Purpose::ScopedModels)) = &ui.window else {
+        return;
+    };
+    let chosen = picker.chosen();
+    if !save_scoped_models(ui, chosen) {
+        return;
+    }
+    if let Some(Window::Picker(picker, _)) = &mut ui.window {
+        picker.mark_saved();
+    }
+}
+
+/// Enter in a single-choice list: acts on the choice and closes the list.
 pub fn picked(app: &mut App, ui: &mut Ui) -> Next {
     let Some(Window::Picker(picker, purpose)) = ui.window.take() else {
         return Next::Wait;
     };
-    if purpose == Purpose::ScopedModels {
-        save_scoped_models(ui, picker.chosen());
-        ui.window = Some(Window::Picker(picker, purpose));
-        return Next::Wait;
-    }
     let Some(key) = picker.current().map(|item| item.key.clone()) else {
         return Next::Wait;
     };
@@ -323,18 +331,18 @@ pub fn picked(app: &mut App, ui: &mut Ui) -> Next {
     Next::Wait
 }
 
-fn save_scoped_models(ui: &mut Ui, chosen: Vec<String>) {
+/// Saves the scoped models to the user's config; false when that failed,
+/// which is reported.
+fn save_scoped_models(ui: &mut Ui, chosen: Vec<String>) -> bool {
     let values = chosen.iter().cloned().map(Value::String).collect();
-    match config::set_user_value("scoped_models", Value::Array(values)) {
-        Ok(()) => ui.flash(&format!(
-            "{} scoped models saved; /model and Ctrl+P offer them · Esc closes the list",
-            chosen.len()
-        )),
-        Err(error) => ui.transcript.push(Item::Error(format!(
+    if let Err(error) = config::set_user_value("scoped_models", Value::Array(values)) {
+        ui.transcript.push(Item::Error(format!(
             "could not save the scoped models: {error}"
-        ))),
+        )));
+        return false;
     }
     ui.config.scoped_models = chosen;
+    true
 }
 
 fn save_background_model(app: &mut App, ui: &mut Ui, model: &str) {

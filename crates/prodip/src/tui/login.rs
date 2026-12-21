@@ -199,16 +199,18 @@ pub async fn browser_sign_in(
         }
     };
     ui.transcript.push(Item::Notice(format!(
-        "Sign in to {} in the browser that opened. Ctrl+X copies the address · Esc cancels\n{}",
+        "Sign in to {} in the browser that opened, or open this address:\n{}",
         provider.name, sign_in.url
     )));
     let url = sign_in.url.clone();
     if let Err(error) = login::open_browser(&url) {
         ui.transcript.push(Item::Error(error.to_string()));
     }
+    ui.hint = Some("Ctrl+X copies the address · Esc cancels".to_string());
     ui.draw()?;
-    let Some(result) = wait_unless_cancelled(ui, terminal_events, &url, sign_in.finish()).await?
-    else {
+    let waited = wait_unless_cancelled(ui, terminal_events, &url, sign_in.finish()).await;
+    ui.hint = None;
+    let Some(result) = waited? else {
         ui.transcript
             .push(Item::Notice("Sign-in cancelled.".to_string()));
         return Ok(Next::Wait);

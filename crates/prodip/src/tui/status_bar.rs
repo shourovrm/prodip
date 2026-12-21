@@ -185,6 +185,9 @@ impl Ui {
                 since.elapsed().as_secs()
             ));
         }
+        if let Some(hint) = &self.hint {
+            parts.push(hint.clone());
+        }
         if let Some((text, at)) = &self.flash
             && at.elapsed().as_secs() < 3
         {

@@ -47,6 +47,8 @@ pub enum Action {
     ShowAgents,
     /// Ctrl+G: the sessions dashboard, on the session that waits for an answer.
     ShowWaitingSession,
+    /// Ctrl+S: save the marks in a list such as `/scoped-models`.
+    Save,
     Nothing,
 }
 
@@ -93,6 +95,7 @@ fn control_action(code: KeyCode) -> Action {
         KeyCode::Char('t') => Action::ToggleThinking,
         KeyCode::Char('l') => Action::Redraw,
         KeyCode::Char('o') => Action::ShowDetails,
+        KeyCode::Char('s') => Action::Save,
         KeyCode::Home => Action::ScrollTop,
         KeyCode::End => Action::ScrollBottom,
         _ => Action::Nothing,

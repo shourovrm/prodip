@@ -83,6 +83,7 @@ const SHORTCUTS: &[(&str, &str)] = &[
     ("Home, End, Ctrl+E", "start and end of the line"),
     ("Ctrl+L", "draw the window again"),
     ("Ctrl+O", "the last tool call's whole output"),
+    ("Ctrl+S", "save the marks in /scoped-models"),
     ("Ctrl+A", "the subagents dashboard"),
     ("Ctrl+G", "answer the session that waits for you"),
     ("Ctrl+C", "clear the input; on an empty input, leave"),

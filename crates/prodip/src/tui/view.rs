@@ -140,6 +140,9 @@ pub struct Ui {
     pub selection: Option<Selection>,
     /// A short message in the footer, such as "Copied", and when it appeared.
     pub flash: Option<(String, Instant)>,
+    /// Keys for what is going on, such as a sign-in, kept under the input
+    /// until cleared.
+    pub hint: Option<String>,
     pub pictures: bool,
     pub next_picture_id: u32,
     /// The conversation's rows on screen at the last draw, for scrolling by a page.
@@ -186,6 +189,7 @@ impl Ui {
             scroll: 0,
             selection: None,
             flash: None,
+            hint: None,
             pictures: super::picture::supported(),
             next_picture_id: 1,
             transcript_rows: 0,

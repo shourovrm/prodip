@@ -1,6 +1,7 @@
 //! A list to choose from, filtered as you type: models, sessions. In a
-//! multi-choice list Space marks an item and Enter saves, as in pi's
-//! scoped-models list.
+//! multi-choice list Space or Enter marks an item and Ctrl+S saves, as in
+//! pi's scoped-models list. As in pi, the keys and whether the marks are saved
+//! stay in a footer under the list.
 
 use std::collections::BTreeSet;
 
@@ -22,6 +23,8 @@ pub struct Picker {
     cursor: usize,
     multi: bool,
     chosen: BTreeSet<String>,
+    /// The marks as last saved, to tell the user about unsaved ones.
+    saved: BTreeSet<String>,
 }
 
 impl Picker {
@@ -33,6 +36,7 @@ impl Picker {
             cursor: 0,
             multi: false,
             chosen: BTreeSet::new(),
+            saved: BTreeSet::new(),
         }
     }
 
@@ -40,7 +44,13 @@ impl Picker {
         let mut picker = Self::single(title, items);
         picker.multi = true;
         picker.chosen = chosen.iter().cloned().collect();
+        picker.saved = picker.chosen.clone();
         picker
+    }
+
+    /// Records the current marks as saved.
+    pub fn mark_saved(&mut self) {
+        self.saved = self.chosen.clone();
     }
 
     /// The items whose label or key holds every word of the search.
@@ -101,24 +111,15 @@ impl Picker {
             .collect()
     }
 
-    /// The search line, then as many matching rows as fit, scrolled so the
-    /// cursor stays in view.
+    /// The title and search line, as many matching rows as fit, scrolled so
+    /// the cursor stays in view, then the footer.
     pub fn lines(&self, height: usize, width: usize) -> Vec<Line> {
-        let hint = if self.multi {
-            "type to search · Space marks · Enter saves · Esc closes"
-        } else {
-            "type to search · Enter chooses · Esc"
-        };
-        let mut lines = vec![Line::styled(
-            &format!("{}  ({hint})", self.title),
-            Style::color(ACCENT).bold(),
-        )];
-        lines.push(Line::styled(
-            &format!("search: {}▏", self.query),
-            Style::color(DIM),
-        ));
+        let mut lines = vec![
+            Line::styled(&self.title, Style::color(ACCENT).bold()),
+            Line::styled(&format!("search: {}▏", self.query), Style::color(DIM)),
+        ];
         let matches = self.matches();
-        let rows = height.saturating_sub(2).max(1);
+        let rows = height.saturating_sub(4).max(1);
         let first = self.cursor.saturating_sub(rows - 1);
         for (index, item) in matches.iter().enumerate().skip(first).take(rows) {
             lines.push(self.row(item, index == self.cursor, width));
@@ -126,7 +127,31 @@ impl Picker {
         if matches.is_empty() {
             lines.push(Line::styled("  nothing matches", Style::color(DIM)));
         }
+        lines.extend(self.footer(matches.len()));
         lines
+    }
+
+    /// `(3/120) · 4 marked · saved`, then the keys.
+    fn footer(&self, match_count: usize) -> [Line; 2] {
+        let position = if match_count == 0 { 0 } else { self.cursor + 1 };
+        let mut state = Line::styled(&format!("  ({position}/{match_count})"), Style::color(DIM));
+        if self.multi {
+            state.push(
+                &format!(" · {} marked · ", self.chosen.len()),
+                Style::color(DIM),
+            );
+            if self.chosen == self.saved {
+                state.push("saved", Style::color(DIM));
+            } else {
+                state.push("unsaved", Style::color(ACCENT));
+            }
+        }
+        let keys = if self.multi {
+            "  type to search · Space or Enter marks · Ctrl+S saves · Esc closes"
+        } else {
+            "  type to search · Enter chooses · Esc closes"
+        };
+        [state, Line::styled(keys, Style::color(DIM))]
     }
 
     fn row(&self, item: &PickerItem, under_cursor: bool, width: usize) -> Line {
@@ -202,5 +227,16 @@ mod tests {
         );
         picker.toggle();
         assert_eq!(picker.chosen(), ["a", "c"]);
+    }
+
+    #[test]
+    fn the_footer_tells_unsaved_marks_from_saved_ones() {
+        let mut picker = Picker::multi("scoped", vec![item("a"), item("b")], &[]);
+        let footer = |picker: &Picker| picker.lines(10, 60)[4].text();
+        assert_eq!(footer(&picker), "  (1/2) · 0 marked · saved");
+        picker.toggle();
+        assert_eq!(footer(&picker), "  (1/2) · 1 marked · unsaved");
+        picker.mark_saved();
+        assert_eq!(footer(&picker), "  (1/2) · 1 marked · saved");
     }
 }
