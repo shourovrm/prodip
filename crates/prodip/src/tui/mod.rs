@@ -43,6 +43,9 @@ use text::Line;
 use transcript::Item;
 use view::Ui;
 
+/// How long the terminal stays without input before its background is asked again.
+const THEME_CHECK_INTERVAL: std::time::Duration = std::time::Duration::from_secs(2);
+
 pub struct App {
     pub agent: Agent,
     pub events_sender: Events,
@@ -227,11 +230,26 @@ fn show_background(app: &mut App, ui: &mut Ui, update: Background) {
     }
 }
 
-/// Terminal input is read on its own thread, because crossterm's reader blocks.
+/// Terminal input is read on its own thread, because crossterm's reader
+/// blocks. While no key comes for a while, the thread asks the terminal for
+/// its background again; crossterm is not reading then, so it cannot
+/// swallow the reply.
 fn spawn_terminal_reader() -> UnboundedReceiver<TerminalEvent> {
     let (sender, receiver) = mpsc::unbounded_channel();
     std::thread::spawn(move || {
-        while let Ok(terminal_event) = event::read() {
+        while let Ok(has_input) = event::poll(THEME_CHECK_INTERVAL) {
+            let terminal_event = if has_input {
+                event::read()
+            } else if theme::recheck() {
+                // A resize to the same size redraws the window in the new tints.
+                crossterm::terminal::size()
+                    .map(|(width, height)| TerminalEvent::Resize(width, height))
+            } else {
+                continue;
+            };
+            let Ok(terminal_event) = terminal_event else {
+                break;
+            };
             if sender.send(terminal_event).is_err() {
                 break;
             }

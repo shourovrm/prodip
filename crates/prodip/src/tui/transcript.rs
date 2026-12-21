@@ -45,8 +45,8 @@ pub enum Item {
 
 struct Entry {
     item: Item,
-    /// The lines for the width they were made at.
-    rendered: Option<(usize, Vec<Line>)>,
+    /// The lines, with the width and theme generation they were made for.
+    rendered: Option<((usize, u32), Vec<Line>)>,
 }
 
 #[derive(Default)]
@@ -138,13 +138,14 @@ impl Transcript {
         height: usize,
     ) -> (Vec<Line>, usize) {
         let mut total = 0;
+        let made_for = (width, theme::generation());
         for entry in &mut self.entries {
             if entry
                 .rendered
                 .as_ref()
-                .is_none_or(|(at_width, _)| *at_width != width)
+                .is_none_or(|(made, _)| *made != made_for)
             {
-                entry.rendered = Some((width, render(&entry.item, width, self.show_thinking)));
+                entry.rendered = Some((made_for, render(&entry.item, width, self.show_thinking)));
             }
             total += entry
                 .rendered

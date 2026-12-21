@@ -4,19 +4,61 @@
 //! moved a few percent toward black in a light theme or toward white in a
 //! dark one; diff lines move toward red or green instead. A terminal that
 //! does not tell its background gets no tints, and rows keep their pointer.
+//! A terminal that does tell is asked again while no keys come, because a
+//! theme switch sends no event Prodip can read.
 
-use std::sync::OnceLock;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use crossterm::style::Color;
 
 type Rgb = (u8, u8, u8);
 
-static BACKGROUND: OnceLock<Option<Rgb>> = OnceLock::new();
+static BACKGROUND: Mutex<Option<Rgb>> = Mutex::new(None);
+/// Counts background changes, so lines drawn in the old tints are redrawn.
+static GENERATION: AtomicU32 = AtomicU32::new(0);
+/// Set when the terminal stopped answering; asking again would only make
+/// the probe swallow keys.
+static GAVE_UP: AtomicBool = AtomicBool::new(false);
 
-/// Asks the terminal for its background, once. Call it in raw mode and
-/// before the key reader starts, which would otherwise swallow the reply.
+/// Asks the terminal for its background. Call it in raw mode and while the
+/// key reader is not reading, or the reader swallows the reply.
 pub fn detect() {
-    BACKGROUND.get_or_init(query_background);
+    store(query_background());
+}
+
+/// Asks again when the terminal answered before; true when the background
+/// changed, such as after a switch between light and dark themes.
+pub fn recheck() -> bool {
+    if background().is_none() || GAVE_UP.load(Ordering::Relaxed) {
+        return false;
+    }
+    let Some(now) = query_background() else {
+        GAVE_UP.store(true, Ordering::Relaxed);
+        return false;
+    };
+    if background() == Some(now) {
+        return false;
+    }
+    store(Some(now));
+    true
+}
+
+pub fn generation() -> u32 {
+    GENERATION.load(Ordering::Relaxed)
+}
+
+fn store(rgb: Option<Rgb>) {
+    *BACKGROUND
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = rgb;
+    GENERATION.fetch_add(1, Ordering::Relaxed);
+}
+
+fn background() -> Option<Rgb> {
+    *BACKGROUND
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 /// Your messages in the conversation.
@@ -49,7 +91,7 @@ pub fn added() -> Option<Color> {
 /// The background moved `percent` toward `toward`, or toward black or
 /// white, whichever is further from it.
 fn tint(toward: Option<Rgb>, percent: u32) -> Option<Color> {
-    let background = (*BACKGROUND.get()?)?;
+    let background = background()?;
     let neutral = if is_light(background) {
         (0, 0, 0)
     } else {
@@ -138,7 +180,7 @@ fn scale(hex: &str) -> Option<u8> {
 /// order tests run in does not matter.
 #[cfg(test)]
 pub fn use_white_background() {
-    BACKGROUND.get_or_init(|| Some((255, 255, 255)));
+    store(Some((255, 255, 255)));
 }
 
 #[cfg(test)]

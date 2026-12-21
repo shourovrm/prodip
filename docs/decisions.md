@@ -493,6 +493,9 @@ Changes D-002's "OpenRouter only for now".
   terminal's own colour, and the selected row keeps its accent `›`.
 - A terminal that does not answer within 250 ms gets no bands; the
   pointer alone marks the row.
+- A theme switch sends no event crossterm passes on, so after 2 seconds
+  without input Prodip asks again and redraws when the background changed.
+  It stops asking if the terminal stops answering.
 
 ## D-029 · 2026-12-21 · Reading the web after outside content
 
