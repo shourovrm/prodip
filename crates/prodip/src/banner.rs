@@ -151,7 +151,10 @@ mod tests {
             lines,
             [
                 "     ▄▀▄",
-                "     ▀▀▀        prodip 0.1.0 · qwen/qwen4-35b-a3b",
+                &format!(
+                    "     ▀▀▀        prodip {} · qwen/qwen4-35b-a3b",
+                    env!("CARGO_PKG_VERSION")
+                ),
                 "     ▀▀▀        ~/repos/jonaki",
                 "▀▀▀▀▀▀▀▀▀▀▀▀▀   prompt ~1,240 tokens",
                 "▀▀▀▀▀▀▀▀▀▀▀▀▀",
@@ -166,7 +169,10 @@ mod tests {
         let lines: Vec<String> = lines(&info(), 40).iter().map(Line::text).collect();
         assert_eq!(
             lines,
-            ["🪔 prodip 0.1.0 · qwen/qwen4-35b-a3b · ~/repos/jonaki · prompt ~1,240 tokens"]
+            [format!(
+                "🪔 prodip {} · qwen/qwen4-35b-a3b · ~/repos/jonaki · prompt ~1,240 tokens",
+                env!("CARGO_PKG_VERSION")
+            )]
         );
     }
 
