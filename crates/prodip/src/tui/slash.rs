@@ -52,7 +52,6 @@ pub fn run(app: &mut App, ui: &mut Ui, line: &str) -> Next {
         "providers" => return open_provider_models(app, ui),
         "login" => login::open_login_list(ui),
         "logout" => login::open_logout_list(ui),
-        "provider" => login::open_provider_list(ui),
         "model" => set_model(app, ui, arguments),
         "mode" => {
             ui.mode = permissions::next_mode(ui.mode);
@@ -179,13 +178,12 @@ fn choose_model(app: &mut App, ui: &mut Ui, entry: &str) {
 }
 
 /// Opens a model list. `/model` lists the scoped models when there are
-/// some, whatever their provider; otherwise it shows every model of the
-/// provider in use. `/scoped-models` lists the models of every provider
-/// with a login or a key. Background models are `OpenRouter` ids, so that
+/// some, whatever their provider. Otherwise it and `/scoped-models` list
+/// the models of every provider with a login or a key. Background models are `OpenRouter` ids, so that
 /// list is `OpenRouter`'s alone. Each row starts with its provider.
 pub async fn open_model_list(app: &App, ui: &mut Ui, purpose: Purpose) {
     if purpose == Purpose::BackgroundModel && !app.agent.client.is_openrouter() {
-        ui.flash("Background models are for OpenRouter; /provider switches back");
+        ui.flash("Background models are for OpenRouter; /model switches back");
         return;
     }
     let scoped = ui.config.scoped_models.clone();
@@ -194,13 +192,13 @@ pub async fn open_model_list(app: &App, ui: &mut Ui, purpose: Purpose) {
         ui.window = Some(Window::Picker(Picker::single("Model", items), purpose));
         return;
     }
-    let listed = if purpose == Purpose::ScopedModels {
+    let listed = if purpose == Purpose::BackgroundModel {
+        vec![app.agent.client.provider()]
+    } else {
         let Some(saved) = login::saved_logins(ui) else {
             return;
         };
         login::usable_providers(&saved)
-    } else {
-        vec![app.agent.client.provider()]
     };
     ui.flash("Loading the model list…");
     // The flash is only seen if this draw happens before the fetch.
@@ -433,7 +431,6 @@ pub fn picked(app: &mut App, ui: &mut Ui) -> Next {
         Purpose::Memory => open_in_editor(ui, Path::new(&key)),
         Purpose::Login => return login::picked_login(ui, &key),
         Purpose::Logout => login::picked_logout(app, ui, &key),
-        Purpose::Provider => return login::picked_provider(app, ui, &key),
         Purpose::Rewind => return Next::Rewind(rewind::Job::Restore(key)),
         Purpose::ProviderModels => return Next::OpenProviders(key),
         Purpose::ScopedModels | Purpose::ModelProviders => {}

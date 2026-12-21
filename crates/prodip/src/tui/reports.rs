@@ -18,7 +18,6 @@ pub const BUILT_IN: &[(&str, &str)] = &[
     ("scoped-models", "pin the models /model and Ctrl+P offer"),
     ("login", "sign in to a provider: browser or API key"),
     ("logout", "forget a saved login"),
-    ("provider", "switch to a provider you have a key for"),
     (
         "providers",
         "choose which providers serve this model (OpenRouter, AnonRouter)",

@@ -363,8 +363,9 @@ Changes D-002's "OpenRouter only for now".
 - `/login` lists 25 providers (`providers.rs`; AnonRouter added 2026-12-21). OpenRouter and OpenAI sign in
   in the browser; the rest take a pasted API key, shown as dots. Logins are
   saved in `<data_dir>/credentials.json`, mode 0600. A saved login wins over
-  the provider's environment variable. `/logout` forgets one; `/provider`
-  switches to any provider with a login or a key in the environment.
+  the provider's environment variable. `/logout` forgets one. There is no
+  `/provider` (removed 2026-12-21): `/model` lists the models of every
+  provider with a login or a key, so picking a model picks its provider.
 - Browser sign-in is OAuth with PKCE and a one-shot server on 127.0.0.1;
   Esc cancels the wait. OpenRouter hands back a normal API key. OpenAI uses
   "Sign in with ChatGPT" for third-party agents: the public client id

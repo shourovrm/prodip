@@ -1,4 +1,4 @@
-//! The model providers Prodip can talk to, for `/login` and `/provider`.
+//! The model providers Prodip can talk to, for `/login` and `/model`.
 //! Most speak the `OpenAI` chat completions format; `OpenAI` and Meta use
 //! its Responses API instead. Addresses and key names follow each
 //! provider's documentation (decision D-024).

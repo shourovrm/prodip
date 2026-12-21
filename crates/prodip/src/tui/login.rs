@@ -1,4 +1,4 @@
-//! `/login`, `/logout` and `/provider`: signing in to a provider and
+//! `/login` and `/logout`: signing in to a provider and
 //! moving the conversation to it. A browser sign-in is waited for here,
 //! with Esc to cancel; an API key is typed or pasted into a window that
 //! shows only dots. The switch lasts for this session, as `/model` does;
@@ -32,21 +32,6 @@ pub fn open_login_list(ui: &mut Ui) {
     ui.window = Some(Window::Picker(
         Picker::single("Log in to", items),
         Purpose::Login,
-    ));
-}
-
-/// `/provider`: the providers with a saved login or a key in the environment.
-pub fn open_provider_list(ui: &mut Ui) {
-    let Some(saved) = saved_logins(ui) else {
-        return;
-    };
-    let items = usable_providers(&saved)
-        .into_iter()
-        .map(|provider| item(provider, &saved, &ui.config.provider))
-        .collect();
-    ui.window = Some(Window::Picker(
-        Picker::single("Provider", items),
-        Purpose::Provider,
     ));
 }
 
@@ -132,17 +117,6 @@ pub fn picked_login(ui: &mut Ui, provider_id: &str) -> Next {
     }
 }
 
-/// Enter in `/provider`: moves the conversation, then offers its models.
-pub fn picked_provider(app: &mut App, ui: &mut Ui, provider_id: &str) -> Next {
-    let Some(provider) = providers::find(provider_id) else {
-        return Next::Wait;
-    };
-    if !use_provider(app, ui, provider) {
-        return Next::Wait;
-    }
-    Next::OpenModels(Purpose::Model)
-}
-
 /// Enter in `/logout`. Logging out of the provider in use falls back to
 /// its environment key; without one, this session keeps the key it has.
 pub fn picked_logout(app: &mut App, ui: &mut Ui, provider_id: &str) {
@@ -166,7 +140,7 @@ pub fn picked_logout(app: &mut App, ui: &mut Ui, provider_id: &str) {
     match Client::for_provider(provider.id, &ui.config) {
         Ok(client) => app.agent.client = client,
         Err(_) => ui.transcript.push(Item::Notice(format!(
-            "This session keeps its {} key until you choose another provider with /provider.",
+            "This session keeps its {} key until you choose a model of another provider with /model.",
             provider.name
         ))),
     }

@@ -67,7 +67,6 @@ pub enum Purpose {
     Memory,
     Login,
     Logout,
-    Provider,
     /// Which model `/providers` is for.
     ProviderModels,
     /// That model's providers.
