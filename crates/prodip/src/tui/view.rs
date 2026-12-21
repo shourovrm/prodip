@@ -394,7 +394,11 @@ fn window_lines(window: &Window, config: &Config, room: usize, columns: usize) -
             title,
             lines,
             scroll,
-        } => (format!("{title}  (↑↓ scroll · Esc closes)"), lines, *scroll),
+        } => (
+            format!("{title}  (↑↓ scroll · Esc closes · typing goes to the input)"),
+            lines,
+            *scroll,
+        ),
         Window::Worktree {
             worktree,
             lines,

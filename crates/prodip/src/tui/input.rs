@@ -138,6 +138,9 @@ fn on_worktree_key(ui: &mut Ui, action: Action) -> Next {
 }
 
 fn on_idle_key(app: &mut App, ui: &mut Ui, action: Action) -> Next {
+    if on_text_window_key(ui, action) {
+        return Next::Wait;
+    }
     if matches!(ui.window, Some(Window::Worktree { .. })) {
         return on_worktree_key(ui, action);
     }
@@ -258,6 +261,25 @@ fn update_completions(app: &App, ui: &mut Ui) {
     ui.completions = found;
 }
 
+/// A text window only shows: arrows and page keys scroll it, and any other
+/// key closes it and goes on to the input, so typing is never stuck. True
+/// when the key was used up.
+fn on_text_window_key(ui: &mut Ui, action: Action) -> bool {
+    let Some(Window::Text { scroll, .. }) = &mut ui.window else {
+        return false;
+    };
+    match action {
+        Action::HistoryBack | Action::PageUp => *scroll = scroll.saturating_sub(1),
+        Action::HistoryForward | Action::PageDown => *scroll += 1,
+        Action::Escape | Action::Interrupt => ui.window = None,
+        _ => {
+            ui.window = None;
+            return false;
+        }
+    }
+    true
+}
+
 fn on_window_key(app: &mut App, ui: &mut Ui, action: Action) -> Next {
     let Some(window) = &mut ui.window else {
         return Next::Wait;
@@ -290,12 +312,7 @@ fn on_window_key(app: &mut App, ui: &mut Ui, action: Action) -> Next {
             _ => {}
         },
         Window::Question(_) => on_question_key(ui, action),
-        Window::Text { scroll, .. } => match action {
-            Action::HistoryBack | Action::PageUp => *scroll = scroll.saturating_sub(1),
-            Action::HistoryForward | Action::PageDown => *scroll += 1,
-            _ => {}
-        },
-        Window::KeyEntry { .. } | Window::Worktree { .. } => {}
+        Window::Text { .. } | Window::KeyEntry { .. } | Window::Worktree { .. } => {}
     }
     Next::Wait
 }
