@@ -469,3 +469,15 @@ Changes D-002's "OpenRouter only for now".
 - Automatic compaction turns itself off for the session, with a notice,
   when the first prompt after a compaction already fills the threshold:
   compacting again would only summarise the summary, in a loop.
+
+## D-027 · 2026-12-21 · Scoped models across providers
+
+- Scoped models may come from any provider with a login or a key, not
+  only OpenRouter (this replaces that part of D-024). Another provider's
+  model is saved as `provider:model`, such as `openai:gpt-6-luna`; a bare
+  id stays OpenRouter's, so existing lists keep working. OpenRouter ids
+  put a `/` before any `:`, so the two never collide.
+- Every model row starts with its provider, so `openrouter
+  openai/gpt-6-luna` and `openai  gpt-6-luna` read apart. Choosing a
+  model from `/model` or Ctrl+P switches to its provider first.
+- Enter in `/scoped-models` saves and keeps the list open; Esc closes it.

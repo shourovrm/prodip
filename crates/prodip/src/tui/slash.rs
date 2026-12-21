@@ -7,9 +7,11 @@ use std::process::Command as Process;
 use std::sync::Arc;
 use std::time::SystemTime;
 
+use prodip_core::client::Client;
 use prodip_core::config::{self, Value};
 use prodip_core::message::Message;
 use prodip_core::models::{self, ModelInfo};
+use prodip_core::providers::{self, Provider};
 use prodip_core::session::{self, Session};
 use prodip_core::{memory, permissions, prompt};
 
@@ -146,59 +148,66 @@ fn set_model(app: &mut App, ui: &mut Ui, model: &str) {
     ui.flash(&format!("model: {model}"));
 }
 
-/// Ctrl+P: the scoped model after the current one.
+/// Ctrl+P: the scoped model after the current one, on its own provider.
 pub fn cycle_model(app: &mut App, ui: &mut Ui) {
-    if !app.agent.client.is_openrouter() {
-        ui.flash("Ctrl+P cycles OpenRouter's scoped models; /model lists this provider's");
-        return;
-    }
     let scoped = ui.config.scoped_models.clone();
     if scoped.is_empty() {
         ui.flash("No scoped models; /scoped-models pins some");
         return;
     }
+    let current = providers::scoped_entry(app.agent.client.provider().id, &app.agent.model);
     let next = scoped
         .iter()
-        .position(|model| *model == app.agent.model)
+        .position(|entry| *entry == current)
         .map_or(0, |index| (index + 1) % scoped.len());
-    set_model(app, ui, &scoped[next]);
+    choose_model(app, ui, &scoped[next]);
 }
 
-/// Opens a model list. On `OpenRouter`, `/model` lists the scoped models
-/// when there are some; the other lists show every model of the provider,
-/// fetched or read from the cache. Scoped and background models are
-/// `OpenRouter` ids, so their lists are `OpenRouter`'s alone.
+/// Moves to the entry's provider when it is another one, then to its model.
+fn choose_model(app: &mut App, ui: &mut Ui, entry: &str) {
+    let (provider_id, model) = providers::scoped_model(entry);
+    if provider_id != app.agent.client.provider().id {
+        let Some(provider) = providers::find(provider_id) else {
+            return;
+        };
+        if !login::use_provider(app, ui, provider) {
+            return;
+        }
+    }
+    set_model(app, ui, model);
+}
+
+/// Opens a model list. `/model` lists the scoped models when there are
+/// some, whatever their provider; otherwise it shows every model of the
+/// provider in use. `/scoped-models` lists the models of every provider
+/// with a login or a key. Background models are `OpenRouter` ids, so that
+/// list is `OpenRouter`'s alone. Each row starts with its provider.
 pub async fn open_model_list(app: &App, ui: &mut Ui, purpose: Purpose) {
-    let openrouter = app.agent.client.is_openrouter();
-    if purpose != Purpose::Model && !openrouter {
-        ui.flash("Scoped and background models are for OpenRouter; /provider switches back");
+    if purpose == Purpose::BackgroundModel && !app.agent.client.is_openrouter() {
+        ui.flash("Background models are for OpenRouter; /provider switches back");
         return;
     }
     let scoped = ui.config.scoped_models.clone();
-    if purpose == Purpose::Model && openrouter && !scoped.is_empty() {
-        let items = scoped
-            .iter()
-            .map(|id| PickerItem {
-                key: id.clone(),
-                label: id.clone(),
-                detail: String::new(),
-            })
-            .collect();
+    if purpose == Purpose::Model && !scoped.is_empty() {
+        let items = scoped_items(&scoped);
         ui.window = Some(Window::Picker(Picker::single("Model", items), purpose));
         return;
     }
+    let listed = if purpose == Purpose::ScopedModels {
+        let Some(saved) = login::saved_logins(ui) else {
+            return;
+        };
+        login::usable_providers(&saved)
+    } else {
+        vec![app.agent.client.provider()]
+    };
     ui.flash("Loading the model list…");
     // The flash is only seen if this draw happens before the fetch.
     let _ = ui.draw();
-    let all = match models::all(&app.agent.client).await {
-        Ok(all) => all,
-        Err(error) => {
-            ui.transcript
-                .push(Item::Error(format!("could not list models: {error}")));
-            return;
-        }
-    };
-    let items = all.into_iter().map(model_item).collect();
+    let items = list_models(app, ui, &listed).await;
+    if items.is_empty() {
+        return;
+    }
     let picker = match purpose {
         Purpose::ScopedModels => Picker::multi("Scoped models", items, &scoped),
         Purpose::BackgroundModel => Picker::single("Model for titles and summaries", items),
@@ -207,48 +216,101 @@ pub async fn open_model_list(app: &App, ui: &mut Ui, purpose: Purpose) {
     ui.window = Some(Window::Picker(picker, purpose));
 }
 
-/// A model with its context window, prices per million tokens, and a
-/// warning when it cannot call tools. Providers other than `OpenRouter`
-/// list ids alone.
-fn model_item(model: ModelInfo) -> PickerItem {
-    if model.context_length == 0 {
-        return PickerItem {
-            label: model.id.clone(),
-            key: model.id,
-            detail: String::new(),
+/// The models of each provider; a provider whose list fails is reported
+/// and left out.
+async fn list_models(app: &App, ui: &mut Ui, listed: &[&'static Provider]) -> Vec<PickerItem> {
+    let width = listed
+        .iter()
+        .map(|provider| provider.id.len())
+        .max()
+        .unwrap_or(0);
+    let mut items = Vec::new();
+    for provider in listed {
+        let client = if provider.id == app.agent.client.provider().id {
+            app.agent.client.clone()
+        } else {
+            match Client::for_provider(provider.id, &ui.config) {
+                Ok(client) => client,
+                Err(error) => {
+                    let message = format!("could not reach {}: {error}", provider.name);
+                    ui.transcript.push(Item::Error(message));
+                    continue;
+                }
+            }
         };
+        match models::all(&client).await {
+            Ok(all) => items.extend(
+                all.iter()
+                    .map(|model| model_item(provider.id, width, model)),
+            ),
+            Err(error) => {
+                let message = format!("could not list {}'s models: {error}", provider.name);
+                ui.transcript.push(Item::Error(message));
+            }
+        }
     }
-    let tools = if model.supports_tools {
-        ""
-    } else {
-        " · no tools"
-    };
+    items
+}
+
+/// The scoped models as rows, each with its provider.
+fn scoped_items(scoped: &[String]) -> Vec<PickerItem> {
+    let width = scoped
+        .iter()
+        .map(|entry| providers::scoped_model(entry).0.len())
+        .max()
+        .unwrap_or(0);
+    let mut items = Vec::new();
+    for entry in scoped {
+        let (provider_id, model) = providers::scoped_model(entry);
+        items.push(PickerItem {
+            key: entry.clone(),
+            label: format!("{provider_id:<width$}  {model}"),
+            detail: String::new(),
+        });
+    }
+    items
+}
+
+/// A model with its provider, context window, prices per million tokens,
+/// and a warning when it cannot call tools. Prices are `OpenRouter`'s
+/// alone; other providers give a context window at most.
+fn model_item(provider_id: &str, width: usize, model: &ModelInfo) -> PickerItem {
+    let mut details = Vec::new();
+    if model.context_length > 0 {
+        details.push(format!("{}k", model.context_length / 1000));
+    }
+    if provider_id == providers::OPENROUTER {
+        details.push(format!(
+            "${:.2}/${:.2} per M",
+            model.prompt_price, model.completion_price
+        ));
+    }
+    if !model.supports_tools {
+        details.push("no tools".to_string());
+    }
     PickerItem {
-        detail: format!(
-            "{}k · ${:.2}/${:.2} per M{tools}",
-            model.context_length / 1000,
-            model.prompt_price,
-            model.completion_price
-        ),
-        label: model.id.clone(),
-        key: model.id,
+        key: providers::scoped_entry(provider_id, &model.id),
+        label: format!("{provider_id:<width$}  {}", model.id),
+        detail: details.join(" · "),
     }
 }
 
-/// Enter in a list: acts on the choice and closes the list.
+/// Enter in a list: acts on the choice and closes the list. The scoped
+/// models list stays open after saving, until Esc.
 pub fn picked(app: &mut App, ui: &mut Ui) -> Next {
     let Some(Window::Picker(picker, purpose)) = ui.window.take() else {
         return Next::Wait;
     };
     if purpose == Purpose::ScopedModels {
         save_scoped_models(ui, picker.chosen());
+        ui.window = Some(Window::Picker(picker, purpose));
         return Next::Wait;
     }
     let Some(key) = picker.current().map(|item| item.key.clone()) else {
         return Next::Wait;
     };
     match purpose {
-        Purpose::Model => set_model(app, ui, &key),
+        Purpose::Model => choose_model(app, ui, &key),
         Purpose::BackgroundModel => save_background_model(app, ui, &key),
         Purpose::Resume => open_session(app, ui, Path::new(&key)),
         Purpose::Memory => open_in_editor(ui, Path::new(&key)),
@@ -265,7 +327,7 @@ fn save_scoped_models(ui: &mut Ui, chosen: Vec<String>) {
     let values = chosen.iter().cloned().map(Value::String).collect();
     match config::set_user_value("scoped_models", Value::Array(values)) {
         Ok(()) => ui.flash(&format!(
-            "{} scoped models saved; /model and Ctrl+P offer them",
+            "{} scoped models saved; /model and Ctrl+P offer them · Esc closes the list",
             chosen.len()
         )),
         Err(error) => ui.transcript.push(Item::Error(format!(

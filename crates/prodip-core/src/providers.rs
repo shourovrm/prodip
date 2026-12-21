@@ -204,6 +204,30 @@ pub fn find(id: &str) -> Option<&'static Provider> {
     PROVIDERS.iter().find(|provider| provider.id == id)
 }
 
+/// A scoped model's provider id and model id. Models of other providers
+/// are written `provider:model`, such as `openai:gpt-6-luna`; a bare id is
+/// `OpenRouter`'s. `OpenRouter` ids such as `qwen/qwen4:free` have a `/`
+/// before any `:`, so they never read as a provider prefix.
+#[must_use]
+pub fn scoped_model(entry: &str) -> (&str, &str) {
+    if let Some((prefix, model)) = entry.split_once(':')
+        && !prefix.contains('/')
+        && let Some(provider) = find(prefix)
+    {
+        return (provider.id, model);
+    }
+    (OPENROUTER, entry)
+}
+
+/// The scoped-model entry for `model` at `provider_id`; see [`scoped_model`].
+#[must_use]
+pub fn scoped_entry(provider_id: &str, model: &str) -> String {
+    if provider_id == OPENROUTER {
+        return model.to_string();
+    }
+    format!("{provider_id}:{model}")
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
@@ -216,6 +240,21 @@ mod tests {
         let keys: BTreeSet<_> = PROVIDERS.iter().map(|provider| provider.key_env).collect();
         assert_eq!(ids.len(), PROVIDERS.len());
         assert_eq!(keys.len(), PROVIDERS.len());
+    }
+
+    #[test]
+    fn scoped_models_name_their_provider_unless_they_are_openrouters() {
+        assert_eq!(scoped_model("openai:gpt-6-luna"), (OPENAI, "gpt-6-luna"));
+        assert_eq!(
+            scoped_model("qwen/qwen4:free"),
+            (OPENROUTER, "qwen/qwen4:free")
+        );
+        assert_eq!(
+            scoped_model("openai/gpt-6-luna"),
+            (OPENROUTER, "openai/gpt-6-luna")
+        );
+        assert_eq!(scoped_entry(OPENAI, "gpt-6-luna"), "openai:gpt-6-luna");
+        assert_eq!(scoped_entry(OPENROUTER, "qwen/qwen4"), "qwen/qwen4");
     }
 
     #[test]

@@ -40,9 +40,8 @@ pub fn open_provider_list(ui: &mut Ui) {
     let Some(saved) = saved_logins(ui) else {
         return;
     };
-    let items = PROVIDERS
-        .iter()
-        .filter(|provider| saved.logins.contains_key(provider.id) || env_has_key(provider))
+    let items = usable_providers(&saved)
+        .into_iter()
         .map(|provider| item(provider, &saved, &ui.config.provider))
         .collect();
     ui.window = Some(Window::Picker(
@@ -71,7 +70,15 @@ pub fn open_logout_list(ui: &mut Ui) {
     ));
 }
 
-fn saved_logins(ui: &mut Ui) -> Option<Credentials> {
+/// The providers with a saved login or a key in the environment.
+pub fn usable_providers(saved: &Credentials) -> Vec<&'static Provider> {
+    PROVIDERS
+        .iter()
+        .filter(|provider| saved.logins.contains_key(provider.id) || env_has_key(provider))
+        .collect()
+}
+
+pub fn saved_logins(ui: &mut Ui) -> Option<Credentials> {
     let loaded = credentials::path().and_then(|path| Credentials::load(&path));
     match loaded {
         Ok(saved) => Some(saved),
@@ -293,7 +300,7 @@ fn signed_in(
 
 /// Makes `provider` the conversation's provider for this session. The
 /// model stays until one is picked from the list that follows.
-fn use_provider(app: &mut App, ui: &mut Ui, provider: &'static Provider) -> bool {
+pub fn use_provider(app: &mut App, ui: &mut Ui, provider: &'static Provider) -> bool {
     let client = match Client::for_provider(provider.id, &ui.config) {
         Ok(client) => client,
         Err(error) => {
