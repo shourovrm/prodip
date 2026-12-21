@@ -13,7 +13,7 @@ use crossterm::style::{
 use crossterm::terminal::{BeginSynchronizedUpdate, EndSynchronizedUpdate};
 
 use super::picture;
-use super::text::{Line, PicturePlace, Style, char_width};
+use super::text::{Line, PicturePlace, Style, TEXT_ON_BACKGROUND, char_width};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Cell {
@@ -217,7 +217,12 @@ fn write_row(out: &mut impl Write, frame: &Frame, row: u16) -> io::Result<()> {
 
 fn apply_style(out: &mut impl Write, style: Style) -> io::Result<()> {
     queue!(out, SetAttribute(Attribute::Reset), ResetColor)?;
-    if let Some(color) = style.foreground {
+    // Every background Prodip draws is dark; text on it in the terminal's own
+    // colour would vanish in a light theme.
+    let foreground = style
+        .foreground
+        .or(style.background.map(|_| TEXT_ON_BACKGROUND));
+    if let Some(color) = foreground {
         queue!(out, SetForegroundColor(color))?;
     }
     if let Some(color) = style.background {

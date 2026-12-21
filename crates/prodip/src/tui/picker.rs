@@ -5,7 +5,7 @@
 
 use std::collections::BTreeSet;
 
-use super::text::{ACCENT, DIM, Line, SELECTED_BACKGROUND, SELECTED_TEXT, Style, truncate};
+use super::text::{ACCENT, DIM, Line, SELECTED_BACKGROUND, Style, truncate};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PickerItem {
@@ -166,14 +166,8 @@ impl Picker {
             &item.detail,
             width.saturating_sub(label.chars().count() + 3),
         );
-        // The terminal's own text colour can be as dark as the selection.
-        let label_style = if under_cursor {
-            Style::color(SELECTED_TEXT)
-        } else {
-            Style::default()
-        };
         let mut line = Line::default();
-        line.push(&label, label_style);
+        line.push(&label, Style::default());
         line.push(&format!("  {detail}"), Style::color(DIM));
         if under_cursor {
             line = line.filled(SELECTED_BACKGROUND);

@@ -188,7 +188,7 @@ fn tick(peers: &Peers, ui: &mut Ui) -> io::Result<()> {
     ui.draw()
 }
 
-/// Sends a tool's picture to the terminal and adds a place for it.
+/// Shows a tool's picture.
 fn show_picture(ui: &mut Ui, output: &ToolOutput) -> io::Result<()> {
     if !ui.pictures {
         return Ok(());
@@ -196,7 +196,16 @@ fn show_picture(ui: &mut Ui, output: &ToolOutput) -> io::Result<()> {
     let Some(bytes) = picture::bytes_in(output) else {
         return Ok(());
     };
-    let (png, width, height) = match picture::as_png(&bytes) {
+    show_picture_bytes(ui, &bytes)
+}
+
+/// Sends a picture to the terminal and adds a place for it after the last
+/// item; terminals without pictures get nothing.
+pub fn show_picture_bytes(ui: &mut Ui, bytes: &[u8]) -> io::Result<()> {
+    if !ui.pictures {
+        return Ok(());
+    }
+    let (png, width, height) = match picture::as_png(bytes) {
         Ok(converted) => converted,
         Err(reason) => {
             ui.transcript.push(Item::Notice(reason));

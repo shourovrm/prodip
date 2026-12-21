@@ -4,6 +4,8 @@
 use std::io;
 use std::sync::Arc;
 
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
 use crossterm::event::{
     Event as TerminalEvent, KeyEventKind, MouseButton, MouseEvent, MouseEventKind,
 };
@@ -19,7 +21,7 @@ use super::question::Progress;
 use super::sessions::Peers;
 use super::transcript::{Details, Item};
 use super::view::{Purpose, Selection, Ui, Window};
-use super::{App, Next, agents, clipboard, login, slash};
+use super::{App, Next, agents, clipboard, login, slash, turn};
 
 const WHEEL_LINES: usize = 3;
 
@@ -411,9 +413,29 @@ fn submit_text(app: &mut App, ui: &mut Ui, text: String, pictures: Vec<Part>) ->
         return Next::Wait;
     }
     ui.transcript.push(Item::User(text.clone()));
+    show_attached_pictures(ui, &pictures);
     let mut message = Message::user(text);
     message.parts.extend(pictures);
     Next::Send(message)
+}
+
+/// Draws the pictures attached to the user's message under it.
+fn show_attached_pictures(ui: &mut Ui, pictures: &[Part]) {
+    for part in pictures {
+        let Part::Image { data, .. } = part else {
+            continue;
+        };
+        let shown = STANDARD
+            .decode(data)
+            .map_err(|error| error.to_string())
+            .and_then(|bytes| {
+                turn::show_picture_bytes(ui, &bytes).map_err(|error| error.to_string())
+            });
+        if let Err(reason) = shown {
+            ui.transcript
+                .push(Item::Error(format!("could not show the picture: {reason}")));
+        }
+    }
 }
 
 /// Ctrl+V: the clipboard's picture, or else its text.
