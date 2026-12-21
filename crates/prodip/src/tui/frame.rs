@@ -98,6 +98,70 @@ impl Frame {
         rows.join("\n")
     }
 
+    /// The web address under `at`, found as a terminal finds one: the word
+    /// there, joined with the rows above and below where wrapping cut it at
+    /// the right edge.
+    pub fn url_at(&self, (row, column): (u16, u16)) -> Option<String> {
+        let (start, end) = self.word_bounds(row, usize::from(column))?;
+        let mut word = self.text_of(row, start..end);
+        let (mut top, mut top_start) = (row, start);
+        while top > 0
+            && self
+                .first_word(top)
+                .is_some_and(|(first, _)| first == top_start)
+            && self.runs_to_edge(top - 1)
+        {
+            top -= 1;
+            let (word_start, _) = self.word_bounds(top, usize::from(self.width) - 1)?;
+            word.insert_str(0, &self.text_of(top, word_start..usize::from(self.width)));
+            top_start = word_start;
+        }
+        let (mut bottom, mut bottom_end) = (row, end);
+        while bottom_end == usize::from(self.width) && bottom + 1 < self.height {
+            bottom += 1;
+            let Some((first, last)) = self.first_word(bottom) else {
+                break;
+            };
+            word.push_str(&self.text_of(bottom, first..last));
+            bottom_end = last;
+        }
+        web_address(&word)
+    }
+
+    /// The columns of the word that covers `column`, end excluded.
+    fn word_bounds(&self, row: u16, column: usize) -> Option<(usize, usize)> {
+        let cells = self.row(row);
+        if cells.get(column)?.text == " " {
+            return None;
+        }
+        let start = cells[..column]
+            .iter()
+            .rposition(|cell| cell.text == " ")
+            .map_or(0, |space| space + 1);
+        let end = cells[column..]
+            .iter()
+            .position(|cell| cell.text == " ")
+            .map_or(cells.len(), |space| column + space);
+        Some((start, end))
+    }
+
+    /// The first word of `row`, after its indent.
+    fn first_word(&self, row: u16) -> Option<(usize, usize)> {
+        let column = self.row(row).iter().position(|cell| cell.text != " ")?;
+        self.word_bounds(row, column)
+    }
+
+    fn runs_to_edge(&self, row: u16) -> bool {
+        self.row(row).last().is_some_and(|cell| cell.text != " ")
+    }
+
+    fn text_of(&self, row: u16, columns: std::ops::Range<usize>) -> String {
+        self.row(row)[columns]
+            .iter()
+            .map(|cell| cell.text.as_str())
+            .collect()
+    }
+
     fn index(&self, (row, column): (u16, u16)) -> usize {
         usize::from(row) * usize::from(self.width) + usize::from(column)
     }
@@ -147,6 +211,18 @@ impl Frame {
         let start = usize::from(row) * usize::from(self.width);
         &self.cells[start..start + usize::from(self.width)]
     }
+}
+
+/// The `http://` or `https://` address in `word`, without the brackets
+/// and punctuation of the sentence around it.
+fn web_address(word: &str) -> Option<String> {
+    let start = word.find("https://").or_else(|| word.find("http://"))?;
+    let mut address = word[start..].trim_end_matches(['.', ',', ';', ':', '"', '\'', '>', ']']);
+    // A closing bracket belongs to the address only when it opened one too.
+    if address.ends_with(')') && !address.contains('(') {
+        address = &address[..address.len() - 1];
+    }
+    Some(address.to_string())
 }
 
 /// Writes frames to the terminal, remembering the last one.
@@ -229,6 +305,25 @@ fn apply_style(out: &mut impl Write, style: Style) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_click_finds_the_address_under_it_even_across_rows() {
+        let mut frame = Frame::new(20, 3);
+        frame.draw(0, 0, &Line::plain("go (https://a.io/x)"));
+        frame.draw(1, 0, &Line::plain("  https://example.co"));
+        frame.draw(2, 0, &Line::plain("  m/page. then more"));
+        assert_eq!(frame.url_at((0, 8)).as_deref(), Some("https://a.io/x"));
+        assert_eq!(frame.url_at((0, 1)), None);
+        assert_eq!(
+            frame.url_at((1, 5)).as_deref(),
+            Some("https://example.com/page")
+        );
+        assert_eq!(
+            frame.url_at((2, 3)).as_deref(),
+            Some("https://example.com/page")
+        );
+        assert_eq!(frame.url_at((2, 15)), None);
+    }
 
     #[test]
     fn wide_characters_take_two_cells_and_selection_reads_them_back() {

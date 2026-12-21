@@ -94,13 +94,29 @@ fn copy_selection(ui: &mut Ui) {
     };
     if selection.start == selection.end {
         ui.selection = None;
-        on_click(ui, usize::from(selection.start.0));
+        let address = ui
+            .screen
+            .last()
+            .and_then(|frame| frame.url_at(selection.start));
+        match address {
+            Some(address) => open_address(ui, &address),
+            None => on_click(ui, usize::from(selection.start.0)),
+        }
         return;
     }
     let text = ui.selected_text().unwrap_or_default();
     match clipboard::copy(&text) {
         Ok(()) => ui.flash(&format!("Copied {} characters", text.chars().count())),
         Err(reason) => ui.flash(&reason),
+    }
+}
+
+/// Prodip takes the mouse, so the terminal cannot open links; a click on
+/// one opens it here.
+fn open_address(ui: &mut Ui, address: &str) {
+    match prodip_core::login::open_browser(address) {
+        Ok(()) => ui.flash(&format!("Opened {address}")),
+        Err(error) => ui.flash(&error.to_string()),
     }
 }
 
