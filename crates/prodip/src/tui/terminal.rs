@@ -23,6 +23,7 @@ impl FullWindow {
     pub fn enter() -> io::Result<Self> {
         let enhanced_keys = terminal::supports_keyboard_enhancement().unwrap_or(false);
         terminal::enable_raw_mode()?;
+        super::theme::detect();
         let mut out = io::stdout();
         execute!(
             out,

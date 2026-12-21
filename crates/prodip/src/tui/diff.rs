@@ -4,21 +4,12 @@
 //! `write`: `@@ path:line`, then lines starting with " ", "-" or "+".
 
 use super::text::{DIM, Line, Span, Style, code_spans, display_width, wrap_line};
+use super::theme;
 use crossterm::style::Color;
 use prodip_core::highlight::Highlighter;
 
 /// Diff lines shown under the call; the rest is counted.
 const PREVIEW_LINES: usize = 40;
-const REMOVED_BACKGROUND: Color = Color::Rgb {
-    r: 0x4a,
-    g: 0x1c,
-    b: 0x22,
-};
-const ADDED_BACKGROUND: Color = Color::Rgb {
-    r: 0x1c,
-    g: 0x40,
-    b: 0x26,
-};
 const REMOVED_SIGN: Color = Color::Rgb {
     r: 0xff,
     g: 0x8a,
@@ -209,14 +200,11 @@ fn left_out(diff: &str) -> usize {
 /// `  189 - text`, wrapped under the text, on its band to the right edge.
 fn row(line: &DiffLine<'_>, code: Vec<Span>, number_width: usize, width: usize) -> Vec<Line> {
     let (background, sign_color) = match line.sign {
-        '-' => (Some(REMOVED_BACKGROUND), REMOVED_SIGN),
-        '+' => (Some(ADDED_BACKGROUND), ADDED_SIGN),
+        '-' => (theme::removed(), REMOVED_SIGN),
+        '+' => (theme::added(), ADDED_SIGN),
         _ => (None, DIM),
     };
-    let on = |style: Style| match background {
-        Some(color) => style.on(color),
-        None => style,
-    };
+    let on = |style: Style| style.tinted(background);
     let mut row = Line {
         fill: background,
         ..Line::default()
@@ -249,6 +237,7 @@ mod tests {
 
     #[test]
     fn lines_are_numbered_from_the_context_before_the_change() {
+        theme::use_white_background();
         let shown = lines("@@ a.rs:5\n 2\n 3\n 4\n-old\n+new\n+more\n 6", 40);
         assert_eq!(
             texts(&shown),
@@ -263,7 +252,9 @@ mod tests {
                 "  7   6",
             ]
         );
-        assert_eq!(shown[4].fill, Some(REMOVED_BACKGROUND));
+        assert!(shown[4].fill.is_some());
+        assert_eq!(shown[4].fill, theme::removed());
+        assert_eq!(shown[3].fill, None);
     }
 
     #[test]

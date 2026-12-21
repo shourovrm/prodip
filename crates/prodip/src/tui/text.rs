@@ -11,13 +11,6 @@ pub const DIM: Color = rgb(0x8a, 0x8a, 0x8a);
 pub const ERROR: Color = rgb(0xe0, 0x5a, 0x4f);
 pub const ADDED: Color = rgb(0x8f, 0xd0, 0x7a);
 pub const BORDER: Color = rgb(0x9a, 0x7a, 0xd8);
-/// Backgrounds: the user's prompts, code blocks, and the selected row.
-pub const USER_BACKGROUND: Color = rgb(0x2e, 0x2a, 0x3a);
-pub const CODE_BACKGROUND: Color = rgb(0x24, 0x26, 0x30);
-pub const SELECTED_BACKGROUND: Color = rgb(0x3a, 0x34, 0x4a);
-/// Text on the dark backgrounds above when it has no colour of its own.
-pub const TEXT_ON_BACKGROUND: Color = rgb(0xf2, 0xf0, 0xf7);
-
 /// The colour of a piece of code, in the spirit of the One Dark theme.
 pub fn token_style(kind: TokenKind) -> Style {
     match kind {
@@ -101,6 +94,13 @@ impl Style {
         self.background = Some(background);
         self
     }
+
+    /// A background that may be absent, such as a theme tint.
+    #[must_use]
+    pub const fn tinted(mut self, background: Option<Color>) -> Self {
+        self.background = background;
+        self
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -145,10 +145,10 @@ impl Line {
             });
         }
     }
-
+    /// A fill that may be absent, such as a theme tint.
     #[must_use]
-    pub fn filled(mut self, background: Color) -> Self {
-        self.fill = Some(background);
+    pub const fn tinted(mut self, background: Option<Color>) -> Self {
+        self.fill = background;
         self
     }
 

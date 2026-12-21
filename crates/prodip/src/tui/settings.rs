@@ -4,7 +4,8 @@
 use prodip_core::Result;
 use prodip_core::config::{self, Config, StatusItem, Value};
 
-use super::text::{ACCENT, DIM, Line, SELECTED_BACKGROUND, Style};
+use super::text::{ACCENT, DIM, Line, Style};
+use super::theme;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Setting {
@@ -44,8 +45,10 @@ impl Panel {
         for (index, setting) in settings().into_iter().enumerate() {
             let text = format!("{:<30} {}", label(setting), value(setting, config));
             if index == self.cursor {
-                let style = Style::default().on(SELECTED_BACKGROUND);
-                lines.push(Line::styled(&format!("› {text}"), style).filled(SELECTED_BACKGROUND));
+                let tint = theme::selected();
+                let mut line = Line::styled("› ", Style::color(ACCENT).bold().tinted(tint));
+                line.push(&text, Style::default().tinted(tint));
+                lines.push(line.tinted(tint));
             } else {
                 lines.push(Line::plain(&format!("  {text}")));
             }

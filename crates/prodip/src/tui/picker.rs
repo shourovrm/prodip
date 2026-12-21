@@ -5,7 +5,8 @@
 
 use std::collections::BTreeSet;
 
-use super::text::{ACCENT, DIM, Line, SELECTED_BACKGROUND, Style, truncate};
+use super::text::{ACCENT, DIM, Line, Style, truncate};
+use super::theme;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PickerItem {
@@ -161,18 +162,18 @@ impl Picker {
             (false, _) => "",
         };
         let pointer = if under_cursor { "› " } else { "  " };
-        let label = format!("{pointer}{mark}{}", item.label);
+        let label = format!("{mark}{}", item.label);
         let detail = truncate(
             &item.detail,
-            width.saturating_sub(label.chars().count() + 3),
+            width.saturating_sub(label.chars().count() + 5),
         );
-        let mut line = Line::default();
+        let mut line = Line::styled(pointer, Style::color(ACCENT).bold());
         line.push(&label, Style::default());
         line.push(&format!("  {detail}"), Style::color(DIM));
         if under_cursor {
-            line = line.filled(SELECTED_BACKGROUND);
+            line = line.tinted(theme::selected());
             for span in &mut line.spans {
-                span.style.background = Some(SELECTED_BACKGROUND);
+                span.style.background = theme::selected();
             }
         }
         line

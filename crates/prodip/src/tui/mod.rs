@@ -23,6 +23,7 @@ mod slash;
 mod status_bar;
 mod terminal;
 pub mod text;
+mod theme;
 mod transcript;
 mod turn;
 mod view;

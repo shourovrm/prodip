@@ -480,4 +480,16 @@ Changes D-002's "OpenRouter only for now".
 - Every model row starts with its provider, so `openrouter
   openai/gpt-6-luna` and `openai  gpt-6-luna` read apart. Choosing a
   model from `/model` or Ctrl+P switches to its provider first.
-- Enter in `/scoped-models` saves and keeps the list open; Esc closes it.
+- In `/scoped-models`, Space or Enter marks a row and Ctrl+S saves; the
+  list stays open and its footer says whether the marks are saved. Esc
+  closes it.
+
+## D-028 · 2026-12-21 · Bands tinted from the terminal's background
+
+- Prodip draws no fixed dark backgrounds. At start it asks the terminal
+  for its background (OSC 11, as Codex does) and draws each band a few
+  percent away from it: toward black in a light theme, toward white in a
+  dark one; diff lines lean toward red or green. Text keeps the
+  terminal's own colour, and the selected row keeps its accent `›`.
+- A terminal that does not answer within 250 ms gets no bands; the
+  pointer alone marks the row.

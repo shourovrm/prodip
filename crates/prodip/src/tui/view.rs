@@ -26,19 +26,14 @@ use super::picker::Picker;
 use super::question::QuestionDialog;
 use super::settings::Panel;
 use super::text::{
-    ACCENT, BORDER, CLAY, DIM, Line, SELECTED_BACKGROUND, Style, display_width, truncate, wrap,
-    wrap_line,
+    ACCENT, BORDER, CLAY, DIM, Line, Style, display_width, truncate, wrap, wrap_line,
 };
+use super::theme;
 use super::transcript::Transcript;
 use prodip_core::agent::Approval;
 
 const INPUT_PROMPT: &str = "› ";
 const MAX_INPUT_ROWS: usize = 8;
-const STRIP_BACKGROUND: crossterm::style::Color = crossterm::style::Color::Rgb {
-    r: 0x3a,
-    g: 0x33,
-    b: 0x20,
-};
 /// A window takes at most this share of the screen's height, in tenths.
 const WINDOW_TENTHS: usize = 6;
 
@@ -282,8 +277,8 @@ impl Ui {
             && let Some(last) = padded.last_mut()
         {
             let marker = format!("  ↓ {} more lines below · Ctrl+End jumps down", self.scroll);
-            *last = Line::styled(&marker, Style::color(ACCENT).on(SELECTED_BACKGROUND))
-                .filled(SELECTED_BACKGROUND);
+            *last = Line::styled(&marker, Style::color(ACCENT).tinted(theme::selected()))
+                .tinted(theme::selected());
         }
         padded
     }
@@ -335,9 +330,9 @@ impl Ui {
         );
         let strip = Line::styled(
             &truncate(&text, columns),
-            Style::color(ACCENT).on(STRIP_BACKGROUND),
+            Style::color(ACCENT).tinted(theme::notice()),
         );
-        Some(strip.filled(STRIP_BACKGROUND))
+        Some(strip.tinted(theme::notice()))
     }
 
     /// The suggestions for the word being typed, the chosen one marked.

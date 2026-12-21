@@ -12,9 +12,10 @@ use serde_json::Value;
 
 use super::diff;
 use super::text::{
-    ACCENT, BORDER, CLAY, CODE_BACKGROUND, DIM, ERROR, Line, PicturePlace, Style, USER_BACKGROUND,
-    code_spans, display_width, truncate, wrap_line,
+    ACCENT, BORDER, CLAY, DIM, ERROR, Line, PicturePlace, Style, code_spans, display_width,
+    truncate, wrap_line,
 };
+use super::theme;
 
 /// Lines of a tool result shown under its call; the model sees all of it.
 const RESULT_PREVIEW_LINES: usize = 3;
@@ -305,10 +306,11 @@ fn subagent_lines(name: &str, task: &str, status: &str, width: usize) -> Vec<Lin
 fn user_lines(text: &str, width: usize) -> Vec<Line> {
     let mut lines = Vec::new();
     for (index, text_line) in text.lines().enumerate() {
-        let mut line = Line::default().filled(USER_BACKGROUND);
+        let tint = theme::user_message();
+        let mut line = Line::default().tinted(tint);
         let lead = if index == 0 { "› " } else { "  " };
-        line.push(lead, Style::color(ACCENT).bold().on(USER_BACKGROUND));
-        line.push(text_line, Style::default().on(USER_BACKGROUND));
+        line.push(lead, Style::color(ACCENT).bold().tinted(tint));
+        line.push(text_line, Style::default().tinted(tint));
         lines.extend(wrap_line(&line, width, 2));
     }
     lines
@@ -342,8 +344,8 @@ fn answer_lines(text: &str, width: usize) -> Vec<Line> {
 /// A line of a code block, coloured by its language, on the code background.
 fn code_line(styled: &StyledLine, highlighter: Option<&mut Highlighter>) -> Line {
     Line {
-        spans: code_spans(&styled.text(), highlighter, Some(CODE_BACKGROUND)),
-        fill: Some(CODE_BACKGROUND),
+        spans: code_spans(&styled.text(), highlighter, theme::code()),
+        fill: theme::code(),
         picture: None,
     }
 }
@@ -428,11 +430,7 @@ fn from_markdown(styled: &StyledLine) -> Line {
     let (lead, base, fill) = match &styled.kind {
         LineKind::Heading(_) => ("", Style::color(ACCENT).bold(), None),
         LineKind::Quote => ("│ ", Style::color(DIM).italic(), None),
-        LineKind::Code { .. } => (
-            "",
-            Style::default().on(CODE_BACKGROUND),
-            Some(CODE_BACKGROUND),
-        ),
+        LineKind::Code { .. } => ("", Style::default().tinted(theme::code()), theme::code()),
         LineKind::Rule => ("", Style::color(DIM), None),
         LineKind::Text | LineKind::ListItem | LineKind::Table => ("", Style::default(), None),
     };

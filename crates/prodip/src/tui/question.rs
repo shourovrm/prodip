@@ -7,7 +7,8 @@ use std::collections::BTreeSet;
 use prodip_core::question::Question;
 use tokio::sync::oneshot;
 
-use super::text::{ACCENT, DIM, Line, SELECTED_BACKGROUND, Style};
+use super::text::{ACCENT, DIM, Line, Style};
+use super::theme;
 
 pub struct QuestionDialog {
     questions: Vec<Question>,
@@ -179,8 +180,8 @@ impl QuestionDialog {
             return line;
         }
         for span in &mut line.spans {
-            span.style.background = Some(SELECTED_BACKGROUND);
+            span.style.background = theme::selected();
         }
-        line.filled(SELECTED_BACKGROUND)
+        line.tinted(theme::selected())
     }
 }

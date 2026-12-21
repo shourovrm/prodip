@@ -7,9 +7,8 @@ use prodip_core::peers::{PeerApproval, PeerRequest, PeerState, PeerStatus};
 use super::agents::Subagent;
 use super::keys::Action;
 use super::sessions::Peers;
-use super::text::{
-    ACCENT, ADDED, BORDER, CLAY, DIM, Line, SELECTED_BACKGROUND, Style, display_width, wrap_line,
-};
+use super::text::{ACCENT, ADDED, BORDER, CLAY, DIM, Line, Style, display_width, wrap_line};
+use super::theme;
 use super::view::Ui;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -323,8 +322,8 @@ fn list_row(mark: &str, label: &str, selected: bool) -> Line {
     let mut style = Style::default();
     let mut mark_style = Style::color(color);
     if selected {
-        style = style.on(SELECTED_BACKGROUND);
-        mark_style = mark_style.on(SELECTED_BACKGROUND);
+        style = style.tinted(theme::selected());
+        mark_style = mark_style.tinted(theme::selected());
     }
     let pointer = if selected { "› " } else { "  " };
     let mut line = Line::styled(pointer, Style::color(ACCENT));
