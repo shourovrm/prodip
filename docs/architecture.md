@@ -96,7 +96,8 @@ Rules look like `Bash(git log *)`, `Edit(src/**)`, `Read(./.env)` and
 `WebFetch(domain:docs.rs)`. They are checked deny, then ask, then allow; the
 first match wins. They come from the global config, the project's
 `.prodip/` and the user's private project file. After a session reads
-outside content, a call that sends data out always asks. A prompt offers
+outside content, a call that sends data out always asks; fetching and
+searching only read, so they do not (D-029). A prompt offers
 allow once, allow for this session, or deny.
 
 ## Sandbox

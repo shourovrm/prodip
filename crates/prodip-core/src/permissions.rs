@@ -167,7 +167,10 @@ pub fn decide(
     }
     // Jonaki's rule: once outside content is in the conversation, it may
     // have told the model to send data away, so sending always asks.
-    if grants.read_outside_content && request.effect == Effect::Network {
+    // Fetching and searching only read, so they follow the mode and the
+    // rules as before; asking at every site made searching unusable.
+    let reads_the_web = matches!(request.tool.as_str(), "WebFetch" | "WebSearch");
+    if grants.read_outside_content && request.effect == Effect::Network && !reads_the_web {
         return Decision::Ask;
     }
     let allowed_by_rule = first_match(
@@ -607,7 +610,15 @@ mod tests {
         );
         grants.mark_outside_content();
         assert_eq!(decide(&upload, &rules, &grants, project), Decision::Ask);
-        assert_eq!(decide(&fetch, &rules, &grants, project), Decision::Ask);
+        assert_eq!(decide(&fetch, &rules, &grants, project), Decision::Allow);
+        let elsewhere = request("WebFetch", "toolscout.ai", Effect::Network);
+        assert_eq!(decide(&elsewhere, &rules, &grants, project), Decision::Ask);
+        let auto = PermissionsConfig {
+            mode: Mode::Auto,
+            ..rules.clone()
+        };
+        assert_eq!(decide(&elsewhere, &auto, &grants, project), Decision::Allow);
+        assert_eq!(decide(&upload, &auto, &grants, project), Decision::Ask);
     }
 
     #[test]

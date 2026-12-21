@@ -493,3 +493,13 @@ Changes D-002's "OpenRouter only for now".
   terminal's own colour, and the selected row keeps its accent `›`.
 - A terminal that does not answer within 250 ms gets no bands; the
   pointer alone marks the row.
+
+## D-029 · 2026-12-21 · Reading the web after outside content
+
+- The rule that every network call asks once the conversation holds
+  outside content now leaves out `WebFetch` and `WebSearch`. They follow
+  the mode and the rules as before: auto mode runs them, and "don't ask
+  again" for a site works. Asking at every site made searching unusable.
+- Calls that send data out (uploads from the shell, `SendMessage`) still
+  ask. A fetched address could still carry data in its query; that risk is
+  accepted for reading.
