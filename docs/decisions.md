@@ -551,3 +551,39 @@ for after Jonaki D-211. `anonrouter.rs` holds it.
   `[models."anonrouter:<id>"]` on AnonRouter, because the two name the
   same model's providers differently. `allow_fallbacks` stays a config
   setting.
+
+## D-031 · 2026-12-26 · Claude plan sign-in through the OAuth flow pi uses
+
+Changes D-024's leaving out of the Claude Pro/Max sign-in, as asked for
+after Jonaki D-202. The API-key `anthropic` provider stays as it is.
+- A separate provider `claude` ("Claude (Claude plan sign-in)") signs in in
+  the browser and saves tokens in `credentials.json` under `claude`;
+  `ANTHROPIC_OAUTH_TOKEN` works when no login is saved. The flow follows pi
+  and Jonaki: Claude Code's public client id
+  `9d1c250a-e61b-44d9-88ed-5944d1962f5e`, PKCE S256 with the verifier as
+  state, `claude.ai/oauth/authorize` with `code=true`, the scopes
+  `org:create_api_key user:profile user:inference user:sessions:claude_code
+  user:mcp_servers user:file_upload`, and `http://localhost:53692/callback`
+  (any free loopback port if that one is taken). Token exchange and refresh
+  at `platform.claude.com/v1/oauth/token` are JSON requests. Claude replaces
+  the refresh token each renewal, so the client saves every renewal.
+- Requests use Anthropic's Messages API (`POST /v1/messages`, `messages.rs`)
+  because the plan tokens do not reach the OpenAI-compatible endpoint. They
+  send `anthropic-version`, `anthropic-beta:
+  claude-code-20250219,oauth-2025-04-20`, `user-agent: claude-cli/2.1.322`,
+  `x-app: cli`, and the Claude Code identity as the first system block, as
+  pi and Jonaki send. Tools take Claude Code's casing when the name matches
+  (`read` becomes `Read`; `web_fetch` stays `web_fetch`); tool ids are
+  normalized, results share a user turn, and the last user block and tools
+  carry ephemeral cache control. `max_tokens` follows pi's catalog of the
+  Claude models (128,000 for most, 64,000 for 4.5, 32,000 for Opus 4.1,
+  8,192 otherwise). A stream without `message_stop`, a refusal, or a
+  `max_tokens` stop is an error.
+- `/model` asks `GET /v1/models?limit=1000` with the oauth beta header and
+  reads `display_name`; the list is cached like other providers'. Anthropic's
+  list carries no context window, so automatic compaction still needs
+  `compact.context_window`.
+Risk: as Jonaki D-202 records, Anthropic's Consumer Terms forbid third-party
+apps on a Claude subscription and Anthropic may block these tokens; the user
+chose to proceed. Not yet tried with a real account (there is no Claude
+login in this environment); tests use local servers.

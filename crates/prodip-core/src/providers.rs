@@ -9,6 +9,8 @@ pub enum Api {
     ChatCompletions,
     /// `POST /responses`, the only one `OpenAI`'s sign-in tokens reach.
     Responses,
+    /// `POST /messages`, the only one `Claude`'s sign-in tokens reach.
+    Messages,
 }
 
 /// How `/login` signs in to a provider.
@@ -33,6 +35,7 @@ pub struct Provider {
 
 pub const OPENROUTER: &str = "openrouter";
 pub const OPENAI: &str = "openai";
+pub const CLAUDE: &str = "claude";
 pub const ANONROUTER: &str = "anonrouter";
 
 /// Every provider, in the order `/login` lists them.
@@ -54,6 +57,16 @@ pub const PROVIDERS: &[Provider] = &[
             "OpenAI (ChatGPT sign-in)",
             "https://api.openai.com/v1",
             "OPENAI_API_KEY",
+        )
+    },
+    Provider {
+        api: Api::Messages,
+        sign_in: SignIn::Browser,
+        ..with_key(
+            CLAUDE,
+            "Claude (Claude plan sign-in)",
+            "https://api.anthropic.com/v1",
+            "ANTHROPIC_OAUTH_TOKEN",
         )
     },
     with_key(
@@ -265,16 +278,20 @@ mod tests {
     }
 
     #[test]
-    fn only_openrouter_and_openai_sign_in_in_the_browser() {
+    fn openrouter_openai_and_claude_sign_in_in_the_browser() {
         let browser: Vec<_> = PROVIDERS
             .iter()
             .filter(|provider| provider.sign_in == SignIn::Browser)
             .map(|provider| provider.id)
             .collect();
-        assert_eq!(browser, [OPENROUTER, OPENAI]);
+        assert_eq!(browser, [OPENROUTER, OPENAI, CLAUDE]);
         assert_eq!(
             find(OPENAI).map(|provider| provider.api),
             Some(Api::Responses)
+        );
+        assert_eq!(
+            find(CLAUDE).map(|provider| provider.api),
+            Some(Api::Messages)
         );
     }
 }

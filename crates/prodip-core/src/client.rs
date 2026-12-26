@@ -13,7 +13,7 @@ use tokio::sync::Mutex;
 
 use crate::config::Config;
 use crate::credentials::{self, Credential, Tokens};
-use crate::providers::{self, OPENROUTER, Provider};
+use crate::providers::{self, CLAUDE, OPENROUTER, Provider};
 use crate::{Context, Error, Result, login};
 
 #[derive(Debug, Clone)]
@@ -153,6 +153,7 @@ impl Client {
             .http
             .get(self.url(path))
             .bearer_auth(self.bearer().await?);
+        let request = self.anthropic_headers(request, false);
         let response = self
             .check_status(request.send().await.context(format!("GET {path}"))?)
             .await?;
@@ -193,8 +194,30 @@ impl Client {
             .post(url)
             .bearer_auth(self.bearer().await?)
             .json(body);
+        let request = self.anthropic_headers(request, true);
         self.check_status(request.send().await.context(format!("POST {url}"))?)
             .await
+    }
+
+    /// The Claude plan's sign-in token needs Anthropic's version header;
+    /// messages also carry the Claude Code identity headers and beta flags.
+    fn anthropic_headers(
+        &self,
+        request: reqwest::RequestBuilder,
+        messages: bool,
+    ) -> reqwest::RequestBuilder {
+        if self.provider.id != CLAUDE {
+            return request;
+        }
+        let request = request.header("anthropic-version", crate::messages::ANTHROPIC_VERSION);
+        if messages {
+            request
+                .header("anthropic-beta", crate::messages::CLAUDE_CODE_BETA)
+                .header("user-agent", crate::messages::CLAUDE_CODE_USER_AGENT)
+                .header("x-app", "cli")
+        } else {
+            request.header("anthropic-beta", crate::messages::MODEL_LIST_BETA)
+        }
     }
 
     /// The key, or the access token, renewed and saved first when it expired.
@@ -207,7 +230,11 @@ impl Client {
         if tokens.expires_at > login::now_secs() {
             return Ok(tokens.access.clone());
         }
-        let renewed = login::refresh_openai(&self.http, &tokens).await?;
+        let renewed = if self.provider.id == CLAUDE {
+            login::refresh_claude(&self.http, &tokens).await?
+        } else {
+            login::refresh_openai(&self.http, &tokens).await?
+        };
         credentials::save_login(self.provider.id, Credential::OAuth(renewed.clone()))?;
         *tokens = renewed;
         Ok(tokens.access.clone())

@@ -10,7 +10,7 @@ use std::time::Duration;
 use serde_json::Value;
 
 use crate::client::Client;
-use crate::providers::ANONROUTER;
+use crate::providers::{ANONROUTER, CLAUDE};
 use crate::{Context, Error, Result, anonrouter, paths};
 
 const CACHE_AGE: Duration = Duration::from_hours(24);
@@ -113,21 +113,41 @@ pub async fn all(client: &Client) -> Result<Vec<ModelInfo>> {
     } else {
         format!("models-{}.json", client.provider().id)
     };
-    let answer = cached_answer(client, &paths::data_dir()?.join(name)).await?;
+    let path = if client.provider().id == CLAUDE {
+        "/models?limit=1000"
+    } else {
+        "/models"
+    };
+    let answer = cached_answer(client, path, &paths::data_dir()?.join(name)).await?;
     if client.is_openrouter() {
         return Ok(parse(&answer));
     }
     parse_listed(&answer).context(format!("{} sent no model list", client.provider().name))
 }
 
-/// Most providers answer `{"data": [{"id": …}]}`, with ids only. `OpenAI`'s
-/// sign-in answers as it does for Codex CLI: `{"models": [{"slug": …}]}`
-/// with names and context windows, and models marked `hide` that Codex
-/// does not offer either.
+/// Most providers answer `{"data": [{"id": …}]}`, with ids only; Anthropic
+/// adds `display_name`. `OpenAI`'s sign-in answers as it does for Codex CLI:
+/// `{"models": [{"slug": …}]}` with names and context windows, and models
+/// marked `hide` that Codex does not offer either.
 fn parse_listed(answer: &Value) -> Option<Vec<ModelInfo>> {
     if let Some(models) = answer["data"].as_array() {
-        let ids = models.iter().filter_map(|model| model["id"].as_str());
-        return Some(ids.map(|id| listed_model(id, id, 0, false)).collect());
+        return Some(
+            models
+                .iter()
+                .filter_map(|model| {
+                    let id = model["id"].as_str()?;
+                    let name = model["display_name"]
+                        .as_str()
+                        .or_else(|| model["name"].as_str())
+                        .unwrap_or(id);
+                    let context = model["context_window"]
+                        .as_u64()
+                        .or_else(|| model["context_length"].as_u64())
+                        .unwrap_or(0);
+                    Some(listed_model(id, name, context, false))
+                })
+                .collect(),
+        );
     }
     let mut listed = Vec::new();
     for model in answer["models"].as_array()? {
@@ -160,11 +180,11 @@ fn listed_model(id: &str, name: &str, context_length: u64, supports_images: bool
 }
 
 /// The `GET /models` answer, from `cache` when fresh, else fetched and saved.
-async fn cached_answer(client: &Client, cache: &Path) -> Result<Value> {
+async fn cached_answer(client: &Client, path: &str, cache: &Path) -> Result<Value> {
     if let Some(answer) = read_fresh(cache)? {
         return Ok(answer);
     }
-    let answer = client.get_json("/models").await?;
+    let answer = client.get_json(path).await?;
     save(cache, &answer)?;
     Ok(answer)
 }
@@ -236,7 +256,8 @@ fn per_million(price: &Value) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_server::{Route, start};
+    use crate::providers;
+    use crate::test_server::{Route, serve_once, start};
 
     #[test]
     fn the_openai_sign_in_list_gives_names_and_windows_without_hidden_models() {
@@ -254,6 +275,17 @@ mod tests {
         assert_eq!(listed[0].context_length, 272_000);
         assert!(listed[0].supports_images);
         assert!(parse_listed(&serde_json::json!({ "error": "no" })).is_none());
+    }
+
+    #[test]
+    fn anthropics_list_gives_the_display_name() {
+        let answer = serde_json::json!({"data": [{
+            "type": "model", "id": "claude-sonnet-5",
+            "display_name": "Claude Sonnet 5"
+        }]});
+        let listed = parse_listed(&answer).unwrap();
+        assert_eq!(listed[0].id, "claude-sonnet-5");
+        assert_eq!(listed[0].name, "Claude Sonnet 5");
     }
 
     const ANSWER: &str = r#"{"data":[{"id":"qwen/q","name":"Qwen Q","context_length":262144,
@@ -293,14 +325,26 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn claudes_model_list_sends_the_oauth_beta_header() {
+        let (url, sent) = serve_once("200 OK", "application/json", "{\"data\":[]}").await;
+        let client =
+            Client::with_provider_key(providers::find(CLAUDE).unwrap(), &url, "token".into());
+        client.get_json("/models?limit=1000").await.unwrap();
+        let sent = sent.await.unwrap();
+        assert!(sent.starts_with("GET /models?limit=1000"));
+        assert!(sent.contains("anthropic-version: 2023-06-01"));
+        assert!(sent.contains("anthropic-beta: oauth-2025-04-20"));
+    }
+
+    #[tokio::test]
     async fn the_list_is_fetched_once_then_read_from_the_cache() {
         let (url, seen) = start(vec![Route::new("GET /models", 200, ANSWER)]).await;
         let client = Client::with_key(&url, "test".into());
         let dir = std::env::temp_dir().join(format!("prodip-models-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         let cache = dir.join("models.json");
-        let first = cached_answer(&client, &cache).await.unwrap();
-        let second = cached_answer(&client, &cache).await.unwrap();
+        let first = cached_answer(&client, "/models", &cache).await.unwrap();
+        let second = cached_answer(&client, "/models", &cache).await.unwrap();
         assert_eq!(first, second);
         assert_eq!(seen.lock().unwrap().len(), 1);
         fs::remove_dir_all(&dir).unwrap();

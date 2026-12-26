@@ -55,11 +55,20 @@ impl Client {
     pub async fn chat(
         &self,
         request: &ChatRequest<'_>,
+        on_delta: impl FnMut(Delta) + Send,
+    ) -> Result<Answer> {
+        match self.provider().api {
+            Api::Responses => crate::responses::chat(self, request, on_delta).await,
+            Api::Messages => crate::messages::chat(self, request, on_delta).await,
+            Api::ChatCompletions => self.chat_completions(request, on_delta).await,
+        }
+    }
+
+    async fn chat_completions(
+        &self,
+        request: &ChatRequest<'_>,
         mut on_delta: impl FnMut(Delta) + Send,
     ) -> Result<Answer> {
-        if self.provider().api == Api::Responses {
-            return crate::responses::chat(self, request, on_delta).await;
-        }
         let mut body = request_body(request);
         if self.is_openrouter() {
             add_openrouter_options(&mut body, request);

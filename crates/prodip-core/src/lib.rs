@@ -24,6 +24,7 @@ pub mod markdown;
 pub mod media;
 pub mod memory;
 pub mod message;
+pub mod messages;
 pub mod models;
 pub mod paths;
 pub mod peers;

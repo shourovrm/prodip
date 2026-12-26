@@ -1,7 +1,8 @@
 //! Logins saved by `/login`, in `<data_dir>/credentials.json`, which only
 //! the user can read (mode 0600 on Unix; on Windows the user's profile
-//! folder is private already). An API key is kept as it is; `OpenAI`'s
-//! browser sign-in keeps tokens that `login::refresh_openai` renews.
+//! folder is private already). An API key is kept as it is; the browser
+//! sign-ins of `OpenAI` and Claude keep tokens renewed by `login::refresh_openai`
+//! and `login::refresh_claude`.
 
 use std::collections::BTreeMap;
 use std::fmt;

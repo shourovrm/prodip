@@ -6,7 +6,9 @@
 //!
 //! `OpenRouter` gives back an API key. `OpenAI`'s "Sign in with `ChatGPT`",
 //! made for third-party agents, gives tokens for `api.openai.com` that
-//! last about an hour and are renewed with [`refresh_openai`].
+//! last about an hour and are renewed with [`refresh_openai`]. Claude's
+//! Claude plan sign-in uses Claude Code's public client id and PKCE flow,
+//! with tokens for Anthropic's Messages API renewed by [`refresh_claude`].
 
 use std::collections::BTreeMap;
 use std::fmt::Write;
@@ -22,7 +24,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 
 use crate::credentials::{self, Credential, Credentials, Tokens};
-use crate::providers::{OPENAI, OPENROUTER};
+use crate::providers::{CLAUDE, OPENAI, OPENROUTER};
 use crate::{Context, Error, Result};
 
 const LOGIN_TIMEOUT: Duration = Duration::from_mins(5);
@@ -43,9 +45,21 @@ const OPENAI_RESOURCE: &str = "https://api.openai.com/v1";
 const OPENAI_DIRECT_SCOPE: &str = "chatgpt.tokens.use.direct";
 const OPENAI_SCOPE: &str =
     "openid profile email offline_access resource.invoke chatgpt.tokens.use.direct";
+
+const CLAUDE_AUTHORIZE_URL: &str = "https://claude.ai/oauth/authorize";
+const CLAUDE_TOKEN_URL: &str = "https://platform.claude.com/v1/oauth/token";
+/// Claude Code's public OAuth client, the one pi uses; Anthropic publishes
+/// no third-party id for this flow.
+const CLAUDE_CLIENT_ID: &str = "9d1c250a-e61b-44d9-88ed-5944d1962f5e";
+const CLAUDE_SCOPE: &str = "org:create_api_key user:profile user:inference \
+user:sessions:claude_code user:mcp_servers user:file_upload";
+/// pi's registered callback port; another port is used if it is taken.
+const CLAUDE_CALLBACK_PORT: u16 = 53692;
+const CLAUDE_CALLBACK_PATH: &str = "/callback";
 /// Tokens count as expired this long before they do, so a request never
 /// starts with one about to run out.
 const EXPIRY_MARGIN_SECS: u64 = 180;
+const CLAUDE_EXPIRY_MARGIN_SECS: u64 = 300;
 
 /// A sign-in waiting for the browser.
 pub struct BrowserSignIn {
@@ -56,6 +70,7 @@ pub struct BrowserSignIn {
     callback_path: String,
     verifier: String,
     state: String,
+    redirect_uri: String,
 }
 
 /// Starts listening for the browser and builds the page to open.
@@ -66,6 +81,7 @@ pub async fn start(provider_id: &str) -> Result<BrowserSignIn> {
     match provider_id {
         OPENAI => start_openai().await,
         OPENROUTER => start_openrouter().await,
+        CLAUDE => start_claude().await,
         _ => Err(Error::new(format!("{provider_id} has no browser sign-in"))),
     }
 }
@@ -81,10 +97,11 @@ impl BrowserSignIn {
             .await
             .map_err(|_| Error::new("the sign-in timed out after five minutes"))??;
         let http = reqwest::Client::new();
-        if self.provider_id == OPENAI {
-            return self.finish_openai(&http, &query).await;
+        match self.provider_id {
+            OPENAI => self.finish_openai(&http, &query).await,
+            CLAUDE => self.finish_claude(&http, &query).await,
+            _ => self.finish_openrouter(&http, &query).await,
         }
-        self.finish_openrouter(&http, &query).await
     }
 
     async fn finish_openrouter(
@@ -118,11 +135,7 @@ impl BrowserSignIn {
         http: &reqwest::Client,
         query: &BTreeMap<String, String>,
     ) -> Result<Credential> {
-        if query.get("state") != Some(&self.state) {
-            return Err(Error::new(
-                "the browser's answer belongs to another sign-in; run /login again",
-            ));
-        }
+        check_state(query, &self.state)?;
         let client_id = required(query, "client_id")?;
         let body = form(&[
             ("grant_type", "authorization_code"),
@@ -135,6 +148,42 @@ impl BrowserSignIn {
         let answer = post_form(http, OPENAI_TOKEN_URL, body).await?;
         Ok(Credential::OAuth(openai_tokens(&answer, client_id)?))
     }
+
+    async fn finish_claude(
+        &self,
+        http: &reqwest::Client,
+        query: &BTreeMap<String, String>,
+    ) -> Result<Credential> {
+        check_state(query, &self.state)?;
+        let body = claude_exchange_body(
+            required(query, "code")?,
+            &self.state,
+            &self.verifier,
+            &self.redirect_uri,
+        );
+        let answer = post_json(http, CLAUDE_TOKEN_URL, &body, "Claude").await?;
+        Ok(Credential::OAuth(claude_tokens(&answer)?))
+    }
+}
+
+fn check_state(query: &BTreeMap<String, String>, expected: &str) -> Result<()> {
+    if query.get("state").map(String::as_str) != Some(expected) {
+        return Err(Error::new(
+            "the browser's answer belongs to another sign-in; run /login again",
+        ));
+    }
+    Ok(())
+}
+
+fn claude_exchange_body(code: &str, state: &str, verifier: &str, redirect_uri: &str) -> Value {
+    json!({
+        "grant_type": "authorization_code",
+        "client_id": CLAUDE_CLIENT_ID,
+        "code": code,
+        "state": state,
+        "redirect_uri": redirect_uri,
+        "code_verifier": verifier,
+    })
 }
 
 async fn start_openrouter() -> Result<BrowserSignIn> {
@@ -161,6 +210,7 @@ async fn start_openrouter() -> Result<BrowserSignIn> {
         callback_path,
         verifier,
         state: String::new(),
+        redirect_uri: String::new(),
     })
 }
 
@@ -196,7 +246,46 @@ async fn start_openai() -> Result<BrowserSignIn> {
         callback_path: OPENAI_CALLBACK_PATH.to_string(),
         verifier,
         state,
+        redirect_uri: OPENAI_REDIRECT_URI.to_string(),
     })
+}
+
+async fn start_claude() -> Result<BrowserSignIn> {
+    let listener = match TcpListener::bind(("127.0.0.1", CLAUDE_CALLBACK_PORT)).await {
+        Ok(listener) => listener,
+        Err(_) => TcpListener::bind("127.0.0.1:0")
+            .await
+            .context("listening for the browser")?,
+    };
+    let port = listener.local_addr()?.port();
+    let redirect_uri = format!("http://localhost:{port}{CLAUDE_CALLBACK_PATH}");
+    let verifier = random_token()?;
+    let url = claude_authorize_url(&redirect_uri, &verifier)?;
+    Ok(BrowserSignIn {
+        url,
+        provider_id: CLAUDE,
+        listener,
+        callback_path: CLAUDE_CALLBACK_PATH.to_string(),
+        state: verifier.clone(),
+        verifier,
+        redirect_uri,
+    })
+}
+
+fn claude_authorize_url(redirect_uri: &str, verifier: &str) -> Result<String> {
+    page_url(
+        CLAUDE_AUTHORIZE_URL,
+        &[
+            ("code", "true"),
+            ("client_id", CLAUDE_CLIENT_ID),
+            ("response_type", "code"),
+            ("redirect_uri", redirect_uri),
+            ("scope", CLAUDE_SCOPE),
+            ("code_challenge", &challenge(verifier)),
+            ("code_challenge_method", "S256"),
+            ("state", verifier),
+        ],
+    )
 }
 
 /// New tokens for ones that expired.
@@ -214,6 +303,46 @@ pub async fn refresh_openai(http: &reqwest::Client, tokens: &Tokens) -> Result<T
         .await
         .context("renewing the OpenAI sign-in; run /login again if this persists")?;
     openai_tokens(&answer, &tokens.client_id)
+}
+
+/// New Claude tokens for ones that expired. Claude replaces the refresh
+/// token on every renewal, so the caller must save the answer.
+///
+/// # Errors
+/// Fails when Claude refuses; then the user signs in again.
+pub async fn refresh_claude(http: &reqwest::Client, tokens: &Tokens) -> Result<Tokens> {
+    let body = claude_refresh_body(&tokens.refresh);
+    let answer = post_json(http, CLAUDE_TOKEN_URL, &body, "Claude")
+        .await
+        .context("renewing the Claude sign-in; run /login again if this persists")?;
+    claude_tokens(&answer)
+}
+
+fn claude_refresh_body(refresh_token: &str) -> Value {
+    json!({
+        "grant_type": "refresh_token",
+        "client_id": CLAUDE_CLIENT_ID,
+        "refresh_token": refresh_token,
+    })
+}
+
+fn claude_tokens(answer: &Value) -> Result<Tokens> {
+    let field = |name: &str| {
+        answer[name]
+            .as_str()
+            .filter(|value| !value.is_empty())
+            .map(str::to_string)
+            .context(format!("Claude's token answer has no {name}"))
+    };
+    let expires_in = answer["expires_in"]
+        .as_u64()
+        .context("Claude's token answer has no expires_in")?;
+    Ok(Tokens {
+        access: field("access_token")?,
+        refresh: field("refresh_token")?,
+        expires_at: now_secs() + expires_in.saturating_sub(CLAUDE_EXPIRY_MARGIN_SECS),
+        client_id: CLAUDE_CLIENT_ID.to_string(),
+    })
 }
 
 /// The tokens in a token answer. Without the direct-use scope the tokens
@@ -368,6 +497,23 @@ async fn post_form(http: &reqwest::Client, url: &str, body: String) -> Result<Va
     json_answer(response, "OpenAI").await
 }
 
+async fn post_json(
+    http: &reqwest::Client,
+    url: &str,
+    body: &Value,
+    provider: &str,
+) -> Result<Value> {
+    let response = http
+        .post(url)
+        .header(CONTENT_TYPE, "application/json")
+        .header(ACCEPT, "application/json")
+        .json(body)
+        .send()
+        .await
+        .context(format!("POST {url}"))?;
+    json_answer(response, provider).await
+}
+
 async fn json_answer(response: reqwest::Response, provider: &str) -> Result<Value> {
     let status = response.status();
     let text = response.text().await.unwrap_or_default();
@@ -492,5 +638,64 @@ mod tests {
         let tokens = openai_tokens(&answer, "c").unwrap();
         assert!(tokens.expires_at > now_secs() + 3000);
         assert_eq!(tokens.client_id, "c");
+    }
+
+    #[test]
+    fn the_claude_page_uses_pkce_and_the_verifier_as_state() {
+        let verifier = "verifier-1";
+        let redirect = "http://localhost:53692/callback";
+        let url = Url::parse(&claude_authorize_url(redirect, verifier).unwrap()).unwrap();
+        let query: BTreeMap<_, _> = url.query_pairs().into_owned().collect();
+        assert_eq!(url.host_str(), Some("claude.ai"));
+        assert_eq!(url.path(), "/oauth/authorize");
+        assert_eq!(
+            (
+                query["code"].as_str(),
+                query["client_id"].as_str(),
+                query["response_type"].as_str(),
+                query["redirect_uri"].as_str(),
+                query["scope"].as_str(),
+                query["code_challenge_method"].as_str(),
+                query["state"].as_str(),
+            ),
+            (
+                "true",
+                CLAUDE_CLIENT_ID,
+                "code",
+                redirect,
+                CLAUDE_SCOPE,
+                "S256",
+                verifier,
+            )
+        );
+        assert_eq!(query["code_challenge"], challenge(verifier));
+    }
+
+    #[test]
+    fn claude_exchange_and_refresh_send_json_grants() {
+        let exchange =
+            claude_exchange_body("code-1", "state-1", "verifier-1", "http://localhost/cb");
+        assert_eq!(exchange["grant_type"], "authorization_code");
+        assert_eq!(exchange["client_id"], CLAUDE_CLIENT_ID);
+        assert_eq!(exchange["code"], "code-1");
+        assert_eq!(exchange["state"], "state-1");
+        assert_eq!(exchange["code_verifier"], "verifier-1");
+        assert_eq!(exchange["redirect_uri"], "http://localhost/cb");
+        let refresh = claude_refresh_body("refresh-1");
+        assert_eq!(refresh["grant_type"], "refresh_token");
+        assert_eq!(refresh["client_id"], CLAUDE_CLIENT_ID);
+        assert_eq!(refresh["refresh_token"], "refresh-1");
+    }
+
+    #[test]
+    fn claude_tokens_are_read_with_a_five_minute_margin() {
+        let answer = json!({"access_token": "a", "refresh_token": "r", "expires_in": 3600});
+        let tokens = claude_tokens(&answer).unwrap();
+        assert_eq!(tokens.access, "a");
+        assert_eq!(tokens.refresh, "r");
+        assert_eq!(tokens.client_id, CLAUDE_CLIENT_ID);
+        assert!(tokens.expires_at > now_secs() + 3200);
+        assert!(tokens.expires_at <= now_secs() + 3300);
+        assert!(claude_tokens(&json!({"access_token": "a"})).is_err());
     }
 }
