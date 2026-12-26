@@ -101,13 +101,23 @@ fn add_delegate(agent: &mut Agent, events: &Events) {
 }
 
 /// The project's checkpoint store when checkpoints or auto-commit are on;
-/// when it cannot be opened, the session runs without and says why.
+/// when it cannot be opened, the session runs without and says why. So it
+/// does in the home folder or above, where a checkpoint would copy every
+/// file the user has.
 fn open_checkpoints(
     project_dir: &Path,
     config: &Config,
     notices: &mut Vec<String>,
 ) -> Option<Checkpoints> {
     if !config.git.checkpoints && !config.git.auto_commit {
+        return None;
+    }
+    if std::env::home_dir().is_some_and(|home| home.starts_with(project_dir)) {
+        notices.push(
+            "No /undo or auto-commit here: they would copy your whole home folder. \
+             Start Prodip in a project folder to have them."
+                .to_string(),
+        );
         return None;
     }
     match Checkpoints::open(project_dir) {

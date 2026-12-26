@@ -603,3 +603,14 @@ login in this environment); tests use local servers.
   OpenRouter and AnonRouter. Anthropic's list has them as
   `max_input_tokens`, which corrects D-031. `compact.context_window` is
   needed only for a provider whose list has none.
+
+## D-033 · 2026-12-27 · No checkpoints in the home folder
+
+- Prodip takes no checkpoints when the project folder is the home folder or
+  one above it; a notice at the start says so. This also turns off
+  `git.auto_commit` there, which needs a checkpoint to know what changed.
+  A checkpoint copies every file git does not ignore. In a real home folder
+  that took more than two minutes and 8.6 GB, then failed because a file
+  disappeared meanwhile.
+- A tool call is shown before its checkpoint is taken, so the wait in a
+  large project has a visible cause.

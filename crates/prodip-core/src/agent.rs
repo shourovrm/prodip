@@ -595,8 +595,9 @@ impl Agent {
         {
             return CallResult::Ran(ToolOutput::error(format!("Blocked by a hook: {reason}")));
         }
-        self.checkpoint_before(&request, events).await;
+        // Shown first: a checkpoint of a large project takes a while.
         events.send(Event::ToolStarted(call.clone())).ok();
+        self.checkpoint_before(&request, events).await;
         let output = tool.run(arguments.clone(), &self.context).await;
         events
             .send(Event::ToolFinished {
@@ -970,13 +971,15 @@ mod tests {
     }
 
     /// Denies every permission request and returns the notices, with
-    /// `checkpoint <label>` for each checkpoint.
+    /// `started <tool>` for each tool call and `checkpoint <label>` for each
+    /// checkpoint.
     async fn deny_and_collect_notices(mut receiver: mpsc::UnboundedReceiver<Event>) -> Vec<String> {
         let mut notices = Vec::new();
         while let Some(event) = receiver.recv().await {
             match event {
                 Event::PermissionNeeded { reply, .. } => reply.send(Approval::Deny).unwrap(),
                 Event::Notice(text) => notices.push(text),
+                Event::ToolStarted(call) => notices.push(format!("started {}", call.name)),
                 Event::Checkpoint { label, .. } => notices.push(format!("checkpoint {label}")),
                 _ => {}
             }
@@ -1158,6 +1161,7 @@ mod tests {
             .filter(|notice| notice.starts_with("checkpoint"))
             .count();
         assert_eq!(checkpoints, 1);
+        assert_eq!(notices[0], "started bash", "shown before the checkpoint");
         assert!(
             notices
                 .iter()

@@ -23,7 +23,8 @@ pub enum Job {
 pub async fn run(app: &App, ui: &mut Ui, job: Job) {
     let Some(checkpoints) = app.agent.checkpoints.as_ref() else {
         ui.transcript.push(Item::Notice(
-            "Checkpoints are off (git.checkpoints in /config), so there is nothing to restore."
+            "Checkpoints are off, because this is your home folder or because of \
+             git.checkpoints in /config, so there is nothing to restore."
                 .to_string(),
         ));
         return;
