@@ -14,8 +14,19 @@ pub enum Action {
     Right,
     Home,
     End,
-    HistoryBack,
-    HistoryForward,
+    WordLeft,
+    WordRight,
+    /// Delete the word before the cursor.
+    CutWordLeft,
+    /// Delete the word after the cursor.
+    CutWordRight,
+    CutToLineStart,
+    CutToLineEnd,
+    /// Ctrl+Y: put back the text the last of these four deleted.
+    PutBack,
+    /// Up and Down: a row in a list, a line in the input, or its history.
+    Up,
+    Down,
     Submit,
     /// Ctrl+Enter during a run: stop it and send this message now.
     SubmitNow,
@@ -59,7 +70,12 @@ pub fn action(key: KeyEvent) -> Action {
     let shift_or_alt = key
         .modifiers
         .intersects(KeyModifiers::SHIFT | KeyModifiers::ALT);
+    let alt = key.modifiers.contains(KeyModifiers::ALT);
     match key.code {
+        KeyCode::Backspace if alt => Action::CutWordLeft,
+        KeyCode::Char('d') if alt => Action::CutWordRight,
+        KeyCode::Char('b') if alt => Action::WordLeft,
+        KeyCode::Char('f') if alt => Action::WordRight,
         KeyCode::Enter if shift_or_alt => Action::Newline,
         KeyCode::Enter => Action::Submit,
         KeyCode::Char(character) => Action::Insert(character),
@@ -74,8 +90,8 @@ pub fn action(key: KeyEvent) -> Action {
         KeyCode::Right => Action::Right,
         KeyCode::Home => Action::Home,
         KeyCode::End => Action::End,
-        KeyCode::Up => Action::HistoryBack,
-        KeyCode::Down => Action::HistoryForward,
+        KeyCode::Up => Action::Up,
+        KeyCode::Down => Action::Down,
         KeyCode::Esc => Action::Escape,
         _ => Action::Nothing,
     }
@@ -91,6 +107,12 @@ fn control_action(code: KeyCode) -> Action {
         KeyCode::Char('a') => Action::ShowAgents,
         KeyCode::Char('g') => Action::ShowWaitingSession,
         KeyCode::Char('e') => Action::End,
+        KeyCode::Char('w') => Action::CutWordLeft,
+        KeyCode::Char('u') => Action::CutToLineStart,
+        KeyCode::Char('k') => Action::CutToLineEnd,
+        KeyCode::Char('y') => Action::PutBack,
+        KeyCode::Left => Action::WordLeft,
+        KeyCode::Right => Action::WordRight,
         KeyCode::Char('p') => Action::CycleModel,
         KeyCode::Char('t') => Action::ToggleThinking,
         KeyCode::Char('l') => Action::Redraw,
@@ -119,6 +141,18 @@ mod tests {
         assert_eq!(
             action(key(KeyCode::Enter, KeyModifiers::SHIFT)),
             Action::Newline
+        );
+    }
+
+    #[test]
+    fn alt_letters_edit_words_and_plain_ones_are_typed() {
+        assert_eq!(
+            action(key(KeyCode::Char('d'), KeyModifiers::ALT)),
+            Action::CutWordRight
+        );
+        assert_eq!(
+            action(key(KeyCode::Char('d'), KeyModifiers::NONE)),
+            Action::Insert('d')
         );
     }
 

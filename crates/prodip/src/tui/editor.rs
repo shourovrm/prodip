@@ -1,6 +1,8 @@
 //! The input box: a small multi-line text editor with history and attached
 //! pictures. It only holds text and a cursor; the screen draws it.
 
+use std::ops::Range;
+
 use prodip_core::message::Part;
 
 #[derive(Debug, Default)]
@@ -12,6 +14,8 @@ pub struct Editor {
     /// Which history entry Up/Down is showing; None while editing new text.
     history_index: Option<usize>,
     images: Vec<Part>,
+    /// The text the last cut removed, for `put_back`.
+    last_cut: String,
 }
 
 impl Editor {
@@ -66,15 +70,61 @@ impl Editor {
     }
 
     pub fn home(&mut self) {
-        self.cursor = self.text[..self.cursor]
-            .rfind('\n')
-            .map_or(0, |newline| newline + 1);
+        self.cursor = self.line_start();
     }
 
     pub fn end(&mut self) {
-        self.cursor = self.text[self.cursor..]
-            .find('\n')
-            .map_or(self.text.len(), |newline| self.cursor + newline);
+        self.cursor = self.line_end();
+    }
+
+    pub fn word_left(&mut self) {
+        self.cursor = self.previous_word_start();
+    }
+
+    pub fn word_right(&mut self) {
+        self.cursor = self.next_word_end();
+    }
+
+    pub fn cut_word_left(&mut self) {
+        self.cut(self.previous_word_start()..self.cursor);
+    }
+
+    pub fn cut_word_right(&mut self) {
+        self.cut(self.cursor..self.next_word_end());
+    }
+
+    pub fn cut_to_line_start(&mut self) {
+        self.cut(self.line_start()..self.cursor);
+    }
+
+    pub fn cut_to_line_end(&mut self) {
+        self.cut(self.cursor..self.line_end());
+    }
+
+    /// Inserts the text the last cut removed.
+    pub fn put_back(&mut self) {
+        let text = self.last_cut.clone();
+        self.insert(&text);
+    }
+
+    /// The line above, or from the first line the message sent before.
+    pub fn up(&mut self) {
+        let (line, column) = self.cursor_position();
+        if line == 0 {
+            self.history_back();
+        } else {
+            self.move_to(line - 1, column);
+        }
+    }
+
+    /// The line below, or from the last line the message sent after.
+    pub fn down(&mut self) {
+        let (line, column) = self.cursor_position();
+        if line == self.text.matches('\n').count() {
+            self.history_forward();
+        } else {
+            self.move_to(line + 1, column);
+        }
     }
 
     pub fn clear(&mut self) {
@@ -95,7 +145,7 @@ impl Editor {
         (text, images)
     }
 
-    pub fn history_back(&mut self) {
+    fn history_back(&mut self) {
         let index = match self.history_index {
             None if self.history.is_empty() => return,
             None => self.history.len() - 1,
@@ -105,7 +155,7 @@ impl Editor {
         self.show_history(Some(index));
     }
 
-    pub fn history_forward(&mut self) {
+    fn history_forward(&mut self) {
         match self.history_index {
             Some(index) if index + 1 < self.history.len() => self.show_history(Some(index + 1)),
             Some(_) => self.show_history(None),
@@ -132,6 +182,61 @@ impl Editor {
             .map(|index| self.history[index].clone())
             .unwrap_or_default();
         self.cursor = self.text.len();
+    }
+
+    /// Removes `range`, which starts or ends at the cursor, and keeps its
+    /// text for `put_back`.
+    fn cut(&mut self, range: Range<usize>) {
+        if range.is_empty() {
+            return;
+        }
+        self.cursor = range.start;
+        self.last_cut = self.text.drain(range).collect();
+    }
+
+    /// Moves to `column` of `line`, or to the line's end when it is shorter.
+    fn move_to(&mut self, line: usize, column: usize) {
+        let line_start: usize = self
+            .text
+            .split_inclusive('\n')
+            .take(line)
+            .map(str::len)
+            .sum();
+        self.cursor = line_start;
+        let line_end = self.line_end();
+        self.cursor = self.text[line_start..line_end]
+            .char_indices()
+            .nth(column)
+            .map_or(line_end, |(offset, _)| line_start + offset);
+    }
+
+    fn line_start(&self) -> usize {
+        self.text[..self.cursor]
+            .rfind('\n')
+            .map_or(0, |newline| newline + 1)
+    }
+
+    fn line_end(&self) -> usize {
+        self.text[self.cursor..]
+            .find('\n')
+            .map_or(self.text.len(), |newline| self.cursor + newline)
+    }
+
+    /// Words end at white space, as Ctrl+W counts them in a shell.
+    fn previous_word_start(&self) -> usize {
+        let before = self.text[..self.cursor].trim_end();
+        before
+            .char_indices()
+            .rfind(|(_, character)| character.is_whitespace())
+            .map_or(0, |(index, space)| index + space.len_utf8())
+    }
+
+    fn next_word_end(&self) -> usize {
+        let after = self.text[self.cursor..].trim_start();
+        let word_start = self.text.len() - after.len();
+        after
+            .find(char::is_whitespace)
+            .map_or(self.text.len(), |length| word_start + length)
     }
 
     fn previous_boundary(&self) -> Option<usize> {
@@ -171,6 +276,45 @@ mod tests {
         assert_eq!(editor.cursor_position(), (1, 0));
         editor.end();
         assert_eq!(editor.cursor_position(), (1, 3));
+    }
+
+    #[test]
+    fn words_are_cut_and_put_back() {
+        let mut editor = Editor::default();
+        editor.insert("fix প্রদীপ now ");
+        editor.cut_word_left();
+        assert_eq!(editor.text(), "fix প্রদীপ ");
+        editor.word_left();
+        editor.cut_word_right();
+        assert_eq!(editor.text(), "fix  ");
+        editor.put_back();
+        assert_eq!(editor.text(), "fix প্রদীপ ");
+    }
+
+    #[test]
+    fn line_cuts_stay_on_the_current_line() {
+        let mut editor = Editor::default();
+        editor.insert("one\ntwo three\nfour");
+        editor.up();
+        editor.cut_to_line_start();
+        assert_eq!(editor.text(), "one\nthree\nfour");
+        editor.cut_to_line_end();
+        assert_eq!(editor.text(), "one\n\nfour");
+    }
+
+    #[test]
+    fn up_and_down_move_by_line_before_they_reach_the_history() {
+        let mut editor = Editor::default();
+        editor.insert("sent");
+        editor.take();
+        editor.insert("ab\nlonger");
+        editor.up();
+        assert_eq!(editor.cursor_position(), (0, 2));
+        editor.down();
+        assert_eq!(editor.cursor_position(), (1, 2));
+        editor.up();
+        editor.up();
+        assert_eq!(editor.text(), "sent");
     }
 
     #[test]

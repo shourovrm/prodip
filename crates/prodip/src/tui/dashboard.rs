@@ -62,8 +62,8 @@ pub fn on_key(ui: &mut Ui, peers: &Peers, action: Action) -> bool {
     };
     match action {
         Action::Escape => ui.dashboard = None,
-        Action::HistoryBack => dashboard.selected = dashboard.selected.saturating_sub(1),
-        Action::HistoryForward => {
+        Action::Up => dashboard.selected = dashboard.selected.saturating_sub(1),
+        Action::Down => {
             dashboard.selected = (dashboard.selected + 1).min(count.saturating_sub(1));
         }
         Action::Submit if ui.editor.is_empty() => dashboard.full = !dashboard.full,

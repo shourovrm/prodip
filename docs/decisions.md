@@ -587,3 +587,19 @@ Risk: as Jonaki D-202 records, Anthropic's Consumer Terms forbid third-party
 apps on a Claude subscription and Anthropic may block these tokens; the user
 chose to proceed. Not yet tried with a real account (there is no Claude
 login in this environment); tests use local servers.
+
+## D-032 · 2026-12-26 · Editing keys in the input box
+
+- The keys are those of Claude Code and the shell. Ctrl+W and
+  Alt+Backspace delete the word before the cursor, Alt+D the word after
+  it, Ctrl+U and Ctrl+K the line up to the cursor and after it. Ctrl+Y puts
+  back the last text one of these deleted. Ctrl+Left and Alt+B, Ctrl+Right
+  and Alt+F move by a word. A word ends at white space.
+- Up and Down move between the lines of a message. They reach the message
+  history only from its first and last line.
+- Ctrl+A stays the subagents dashboard, so Home is the only key for the
+  start of the line.
+- Context windows come from each provider's model list, not only from
+  OpenRouter and AnonRouter. Anthropic's list has them as
+  `max_input_tokens`, which corrects D-031. `compact.context_window` is
+  needed only for a provider whose list has none.

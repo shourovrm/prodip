@@ -130,11 +130,11 @@ fn on_worktree_key(ui: &mut Ui, action: Action) -> Next {
         return Next::Wait;
     };
     let choice = match action {
-        Action::HistoryBack | Action::PageUp => {
+        Action::Up | Action::PageUp => {
             *scroll = scroll.saturating_sub(1);
             return Next::Wait;
         }
-        Action::HistoryForward | Action::PageDown => {
+        Action::Down | Action::PageDown => {
             *scroll += 1;
             return Next::Wait;
         }
@@ -234,8 +234,8 @@ fn show_details(ui: &mut Ui, details: Option<Details>) {
 fn on_completion_key(ui: &mut Ui, action: Action) -> bool {
     let last = ui.completions.len() - 1;
     match action {
-        Action::HistoryBack => ui.completion_cursor = ui.completion_cursor.saturating_sub(1),
-        Action::HistoryForward => ui.completion_cursor = (ui.completion_cursor + 1).min(last),
+        Action::Up => ui.completion_cursor = ui.completion_cursor.saturating_sub(1),
+        Action::Down => ui.completion_cursor = (ui.completion_cursor + 1).min(last),
         Action::Escape => ui.completions.clear(),
         Action::Complete => take_completion(ui),
         Action::Submit if !ui.editor.text().starts_with('/') => take_completion(ui),
@@ -285,8 +285,8 @@ fn on_text_window_key(ui: &mut Ui, action: Action) -> bool {
         return false;
     };
     match action {
-        Action::HistoryBack | Action::PageUp => *scroll = scroll.saturating_sub(1),
-        Action::HistoryForward | Action::PageDown => *scroll += 1,
+        Action::Up | Action::PageUp => *scroll = scroll.saturating_sub(1),
+        Action::Down | Action::PageDown => *scroll += 1,
         Action::Escape | Action::Interrupt => ui.window = None,
         _ => {
             ui.window = None;
@@ -312,8 +312,8 @@ fn on_window_key(app: &mut App, ui: &mut Ui, action: Action) -> Next {
     }
     match window {
         Window::Picker(picker, _) => match action {
-            Action::HistoryBack => picker.up(),
-            Action::HistoryForward => picker.down(),
+            Action::Up => picker.up(),
+            Action::Down => picker.down(),
             Action::Insert(' ') | Action::Submit if picker.is_multi() => picker.toggle(),
             Action::Save => slash::save_marks(app, ui),
             Action::Insert(character) => picker.type_char(character),
@@ -322,8 +322,8 @@ fn on_window_key(app: &mut App, ui: &mut Ui, action: Action) -> Next {
             _ => {}
         },
         Window::Settings(panel) => match action {
-            Action::HistoryBack => panel.up(),
-            Action::HistoryForward => panel.down(),
+            Action::Up => panel.up(),
+            Action::Down => panel.down(),
             Action::Submit | Action::Insert(' ') => return change_setting(app, ui),
             _ => {}
         },
@@ -385,8 +385,8 @@ fn on_question_key(ui: &mut Ui, action: Action) {
         return;
     };
     match action {
-        Action::HistoryBack => dialog.up(),
-        Action::HistoryForward => dialog.down(),
+        Action::Up => dialog.up(),
+        Action::Down => dialog.down(),
         Action::Insert(character) => dialog.type_char(character),
         Action::Backspace => dialog.backspace(),
         Action::Submit if dialog.enter() == Progress::Done => ui.window = None,
@@ -406,8 +406,15 @@ fn edit(ui: &mut Ui, action: Action) {
         Action::Right => editor.right(),
         Action::Home => editor.home(),
         Action::End => editor.end(),
-        Action::HistoryBack => editor.history_back(),
-        Action::HistoryForward => editor.history_forward(),
+        Action::WordLeft => editor.word_left(),
+        Action::WordRight => editor.word_right(),
+        Action::CutWordLeft => editor.cut_word_left(),
+        Action::CutWordRight => editor.cut_word_right(),
+        Action::CutToLineStart => editor.cut_to_line_start(),
+        Action::CutToLineEnd => editor.cut_to_line_end(),
+        Action::PutBack => editor.put_back(),
+        Action::Up => editor.up(),
+        Action::Down => editor.down(),
         _ => {}
     }
 }
