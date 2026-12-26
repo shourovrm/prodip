@@ -11,7 +11,7 @@ use crate::chat::ChatRequest;
 use crate::client::Client;
 use crate::config::{ModelOptions, OpenRouterConfig};
 use crate::message::{Message, Part, Role, Usage};
-use crate::{Context, Error, Result};
+use crate::{Context, Result, models};
 
 /// Tool results are long; the summary needs only their start.
 const TOOL_RESULT_CHARS: usize = 2_000;
@@ -56,24 +56,19 @@ pub fn is_due(prompt_tokens: u64, context_window: u64, at_percent: u8) -> bool {
 /// threshold holds whichever provider answers.
 ///
 /// # Errors
-/// Fails when `OpenRouter` cannot be reached or does not know the model,
-/// and for other providers, which do not report context windows.
+/// Fails when the provider cannot be reached or gives no context window for
+/// the model.
 pub async fn context_window(client: &Client, model: &str) -> Result<u64> {
-    if client.provider().id == crate::providers::ANONROUTER {
-        let models = crate::anonrouter::models(&crate::anonrouter::catalog().await?);
+    if !client.is_openrouter() {
+        let models = models::all(client).await?;
         let listed = models.iter().find(|listed| listed.id == model);
         return listed
             .map(|listed| listed.context_length)
             .filter(|window| *window > 0)
             .context(format!(
-                "AnonRouter's catalog gives no context window for {model}"
+                "{} gives no context window for {model}; set compact.context_window in config.toml",
+                client.provider().name
             ));
-    }
-    if !client.is_openrouter() {
-        return Err(Error::new(format!(
-            "{} does not report context windows; set compact.context_window in config.toml",
-            client.provider().name
-        )));
     }
     let answer = client
         .get_json(&format!("/models/{model}/endpoints"))

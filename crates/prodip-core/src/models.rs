@@ -126,7 +126,7 @@ pub async fn all(client: &Client) -> Result<Vec<ModelInfo>> {
 }
 
 /// Most providers answer `{"data": [{"id": …}]}`, with ids only; Anthropic
-/// adds `display_name`. `OpenAI`'s sign-in answers as it does for Codex CLI:
+/// adds `display_name` and `max_input_tokens`. `OpenAI`'s sign-in answers as it does for Codex CLI:
 /// `{"models": [{"slug": …}]}` with names and context windows, and models
 /// marked `hide` that Codex does not offer either.
 fn parse_listed(answer: &Value) -> Option<Vec<ModelInfo>> {
@@ -143,6 +143,7 @@ fn parse_listed(answer: &Value) -> Option<Vec<ModelInfo>> {
                     let context = model["context_window"]
                         .as_u64()
                         .or_else(|| model["context_length"].as_u64())
+                        .or_else(|| model["max_input_tokens"].as_u64())
                         .unwrap_or(0);
                     Some(listed_model(id, name, context, false))
                 })
@@ -278,14 +279,15 @@ mod tests {
     }
 
     #[test]
-    fn anthropics_list_gives_the_display_name() {
+    fn anthropics_list_gives_the_display_name_and_window() {
         let answer = serde_json::json!({"data": [{
             "type": "model", "id": "claude-sonnet-5",
-            "display_name": "Claude Sonnet 5"
+            "display_name": "Claude Sonnet 5", "max_input_tokens": 1_000_000
         }]});
         let listed = parse_listed(&answer).unwrap();
         assert_eq!(listed[0].id, "claude-sonnet-5");
         assert_eq!(listed[0].name, "Claude Sonnet 5");
+        assert_eq!(listed[0].context_length, 1_000_000);
     }
 
     const ANSWER: &str = r#"{"data":[{"id":"qwen/q","name":"Qwen Q","context_length":262144,
