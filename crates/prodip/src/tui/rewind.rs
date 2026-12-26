@@ -1,10 +1,10 @@
 //! `/undo` and `/rewind`: put the project's files back as they were before
-//! a turn changed them, from the checkpoints the agent takes in its own git
-//! store (the project's own repository is not touched).
+//! a turn changed them, from the checkpoints the agent takes.
 
 use std::time::{Duration, SystemTime};
 
 use prodip_core::checkpoints::Checkpoint;
+use prodip_core::undo::Undo;
 
 use super::App;
 use super::picker::{Picker, PickerItem};
@@ -20,27 +20,28 @@ pub enum Job {
     Restore(String),
 }
 
-pub async fn run(app: &App, ui: &mut Ui, job: Job) {
-    let Some(checkpoints) = app.agent.checkpoints.as_ref() else {
+pub async fn run(app: &mut App, ui: &mut Ui, job: Job) {
+    let undo = &mut app.agent.undo;
+    if matches!(undo, Undo::Off) {
         ui.transcript.push(Item::Notice(
-            "Checkpoints are off, because this is your home folder or because of \
-             git.checkpoints in /config, so there is nothing to restore."
+            "Checkpoints are off (git.checkpoints in /config), so there is nothing to restore."
                 .to_string(),
         ));
         return;
-    };
-    let restored = match job {
-        Job::Undo => checkpoints.undo().await,
-        Job::Restore(id) => checkpoints.restore(&id).await,
-        Job::List => {
-            match checkpoints.list().await {
-                Ok(list) => open_list(ui, list),
-                Err(error) => ui.transcript.push(Item::Error(format!(
-                    "could not list the checkpoints: {error}"
-                ))),
-            }
+    }
+    match undo.decide(&app.agent.context.project_dir).await {
+        Ok(Some(notice)) => ui.transcript.push(Item::Notice(notice)),
+        Ok(None) => {}
+        Err(error) => {
+            let message = format!("could not open the checkpoints: {error}");
+            ui.transcript.push(Item::Error(message));
             return;
         }
+    }
+    let restored = match job {
+        Job::Undo => undo.undo().await,
+        Job::Restore(id) => undo.restore(&id).await,
+        Job::List => return open_list(ui, undo.list().await),
     };
     let item = match restored {
         Ok(()) => Item::Notice(
@@ -53,7 +54,15 @@ pub async fn run(app: &App, ui: &mut Ui, job: Job) {
     ui.transcript.push(item);
 }
 
-fn open_list(ui: &mut Ui, list: Vec<Checkpoint>) {
+fn open_list(ui: &mut Ui, listed: prodip_core::Result<Vec<Checkpoint>>) {
+    let list = match listed {
+        Ok(list) => list,
+        Err(error) => {
+            let message = format!("could not list the checkpoints: {error}");
+            ui.transcript.push(Item::Error(message));
+            return;
+        }
+    };
     if list.is_empty() {
         ui.flash("No checkpoints yet: one is taken before a turn's first change");
         return;

@@ -50,8 +50,10 @@ prodip "fix the test"  # one request, answered on standard output
   `!command` runs a command of your own outside the sandbox.
 - **Checkpoints:** a hidden git store saves the files before each turn
   changes them. `/undo` restores the last turn, `/rewind` any earlier one.
-  Committing after each turn is optional (`[git] auto_commit`). Neither
-  works in your home folder itself, only in folders inside it.
+  Committing after each turn is optional (`[git] auto_commit`). In your
+  home folder and in folders over 500 MB, only files changed with the edit
+  tools are saved, so `/undo` misses what shell commands changed there, and
+  auto-commit is off.
 - **Subagents:** the agent can hand a task to a subagent. Its work shows
   as a block in the conversation; Ctrl+A opens the list. A subagent that
   edits works in its own git worktree, and you merge or discard its

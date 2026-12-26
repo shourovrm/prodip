@@ -628,3 +628,17 @@ login in this environment); tests use local servers.
   limit; Esc stops the command.
 - Among queued messages a `!` command goes alone, so no other text reaches
   the shell.
+
+## D-035 · 2026-12-27 · Edit history where a snapshot is too large
+
+Replaces the first point of D-033.
+- In the home folder, and in a project whose files git does not ignore add
+  up to more than 500 MB, Prodip copies each file just before an edit tool
+  changes it, as Claude Code does. `/undo` and `/rewind` then restore those
+  files only; what shell commands changed stays, and a notice says so.
+  `git.auto_commit` is off there.
+- Every other folder keeps whole snapshots. In 97 saved sessions the edit
+  tools changed files 18 times and shell commands at least 8 times, and an
+  undo without the shell's changes would restore part of a turn.
+- The folder is measured before the first change of a session, not at the
+  start, so starting stays fast.

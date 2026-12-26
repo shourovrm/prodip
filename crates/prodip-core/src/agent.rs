@@ -13,7 +13,6 @@ use tokio::sync::{mpsc, oneshot};
 
 use crate::auto_commit::{self, Changes};
 use crate::chat::{Answer, ChatRequest, Delta};
-use crate::checkpoints::Checkpoints;
 use crate::client::Client;
 use crate::config::{self, Config, Mode, ModelOptions, PermissionsConfig};
 use crate::message::{Message, Part, Role, ToolCall, Usage};
@@ -24,6 +23,7 @@ use crate::reviewer::{self, Verdict};
 use crate::session::Session;
 use crate::tool::{Effect, Request, Tool, ToolContext, ToolOutput};
 use crate::tools::resolve_path;
+use crate::undo::Undo;
 use crate::worktree::Worktree;
 use crate::{Error, Result, compact, prompt, title, tools};
 
@@ -142,9 +142,7 @@ pub struct Agent {
     /// answer this session; later calls ask for it first, so its prompt
     /// cache keeps working. See `routed_provider`.
     pub routed_providers: BTreeMap<String, String>,
-    /// Where checkpoints go; `None` when `git.checkpoints` and
-    /// `git.auto_commit` are both off, for a subagent, and after git failed.
-    pub checkpoints: Option<Checkpoints>,
+    pub undo: Undo,
     /// The checkpoint taken in the current turn, if it changed anything yet.
     pub turn_checkpoint: Option<String>,
     pub inbox: Inbox,
@@ -255,33 +253,54 @@ impl Agent {
         Ok(Outcome::StepLimit)
     }
 
-    /// Takes the turn's checkpoint before its first edit or command. When
-    /// git fails, checkpoints stop for the session with one notice; the
-    /// turn goes on.
+    /// Makes the files a call is about to change restorable. When that
+    /// fails, checkpoints stop for the session with one notice; the turn
+    /// goes on.
     async fn checkpoint_before(&mut self, request: &Request, events: &Events) {
         let changes_files = matches!(request.tool.as_str(), "Edit" | "Bash");
-        if !changes_files || self.turn_checkpoint.is_some() {
+        if !changes_files {
             return;
         }
-        let Some(checkpoints) = &self.checkpoints else {
-            return;
-        };
+        if let Err(error) = self.take_checkpoint(request, events).await {
+            self.undo = Undo::Off;
+            let notice = format!("Checkpoints are off for this session: {error}");
+            events.send(Event::Notice(notice)).ok();
+        }
+    }
+
+    /// A snapshot of the project before the turn's first change, or a copy
+    /// of each file before an edit tool changes it.
+    async fn take_checkpoint(&mut self, request: &Request, events: &Events) -> Result<()> {
+        if let Some(notice) = self.undo.decide(&self.context.project_dir).await? {
+            events.send(Event::Notice(notice)).ok();
+        }
         let label = format!(
             "before {}: {}",
             request.tool,
             compact::cut(&request.subject, 60)
         );
-        match checkpoints.take(&label).await {
-            Ok(id) => {
+        match &self.undo {
+            Undo::Project(checkpoints) if self.turn_checkpoint.is_none() => {
+                let id = checkpoints.take(&label).await?;
                 self.turn_checkpoint = Some(id.clone());
                 events.send(Event::Checkpoint { id, label }).ok();
             }
-            Err(error) => {
-                self.checkpoints = None;
-                let notice = format!("Checkpoints are off for this session: {error}");
-                events.send(Event::Notice(notice)).ok();
+            Undo::Edits(history) if request.tool == "Edit" => {
+                let file = Path::new(&request.subject);
+                // The edit itself fails on a folder and says so.
+                if file.is_dir() {
+                    return Ok(());
+                }
+                let id = match &self.turn_checkpoint {
+                    Some(id) => id.clone(),
+                    None => history.start(&label)?,
+                };
+                history.save(&id, file)?;
+                self.turn_checkpoint = Some(id);
             }
+            _ => {}
         }
+        Ok(())
     }
 
     /// Commits the files this turn changed, when `git.auto_commit` is on
@@ -290,7 +309,7 @@ impl Agent {
         if !self.config.git.auto_commit {
             return;
         }
-        let (Some(checkpoints), Some(id)) = (&self.checkpoints, &self.turn_checkpoint) else {
+        let (Undo::Project(checkpoints), Some(id)) = (&self.undo, &self.turn_checkpoint) else {
             return;
         };
         let model = self.background_model();
@@ -875,7 +894,9 @@ mod tests {
     use std::collections::BTreeMap;
 
     use super::*;
+    use crate::checkpoints::Checkpoints;
     use crate::config::SandboxConfig;
+    use crate::edit_history::EditHistory;
     use crate::test_server::serve_sequence;
 
     fn tool_call_stream(id: &str, name: &str, arguments: &str) -> String {
@@ -914,7 +935,7 @@ mod tests {
             compaction: Compaction::Ready,
             usage_by_model: BTreeMap::new(),
             routed_providers: BTreeMap::new(),
-            checkpoints: None,
+            undo: Undo::Off,
             turn_checkpoint: None,
             inbox: Inbox::default(),
         }
@@ -1183,7 +1204,7 @@ mod tests {
         agent.config = Arc::new(config);
         agent.mode = Mode::Auto;
         let store = std::env::temp_dir().join(format!("prodip-agent-store-{}", std::process::id()));
-        agent.checkpoints = Some(Checkpoints::at(store.clone(), &project));
+        agent.undo = Undo::Project(Checkpoints::at(store.clone(), &project));
         let (sender, receiver) = mpsc::unbounded_channel();
         let notices = tokio::spawn(deny_and_collect_notices(receiver));
         agent.send(Message::user("make it"), &sender).await.unwrap();
@@ -1207,6 +1228,30 @@ mod tests {
         assert_eq!(log.trim(), "feat: add made.txt");
         std::fs::remove_dir_all(&project).unwrap();
         std::fs::remove_dir_all(&store).unwrap();
+    }
+
+    #[tokio::test]
+    async fn an_edit_history_undoes_every_file_a_turn_wrote() {
+        let project = temp_project("edit-history");
+        std::fs::write(project.join("a.txt"), "old").unwrap();
+        let url = serve_sequence(vec![
+            tool_call_stream("c1", "write", "{\"path\":\"a.txt\",\"content\":\"new\"}"),
+            tool_call_stream("c2", "write", "{\"path\":\"b.txt\",\"content\":\"new\"}"),
+            text_stream("Done."),
+        ])
+        .await;
+        let mut agent = agent_for(&url, &project);
+        agent.mode = Mode::Auto;
+        agent.undo = Undo::Edits(EditHistory::at(project.join("store")));
+        let (sender, _receiver) = mpsc::unbounded_channel();
+        agent.send(Message::user("write"), &sender).await.unwrap();
+        assert!(project.join("b.txt").exists());
+        assert_eq!(agent.undo.list().await.unwrap().len(), 1);
+        agent.undo.undo().await.unwrap();
+        let restored = std::fs::read_to_string(project.join("a.txt")).unwrap();
+        assert_eq!(restored, "old");
+        assert!(!project.join("b.txt").exists());
+        std::fs::remove_dir_all(&project).unwrap();
     }
 
     #[tokio::test]

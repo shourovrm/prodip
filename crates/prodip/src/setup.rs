@@ -6,7 +6,6 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use prodip_core::agent::{Agent, Compaction, Events, Inbox};
-use prodip_core::checkpoints::Checkpoints;
 use prodip_core::client::Client;
 use prodip_core::config::{self, Config};
 use prodip_core::delegate::Delegate;
@@ -20,6 +19,7 @@ use prodip_core::session::{self, Session};
 use prodip_core::tool::{Tool, ToolContext};
 use prodip_core::tools::SendMessage;
 use prodip_core::tools::web_search::WebSearch;
+use prodip_core::undo::Undo;
 use prodip_core::{Result, media, memory, paths, prompt, tools};
 
 pub struct Setup {
@@ -54,9 +54,8 @@ pub async fn start(
     let plugins = plugins::discover(&plugins::user_plugins_dir()?, project_dir, trusted)?;
     let hooks = Arc::new(Hooks::load(&config.hooks, &plugins)?);
     let snapshot = SharedSnapshot::default();
-    let (tools, mut notices) = collect_tools(&config, &client, &plugins, &snapshot).await?;
+    let (tools, notices) = collect_tools(&config, &client, &plugins, &snapshot).await?;
     let (session, messages) = open_session(project_dir, &config.model, &choice)?;
-    let checkpoints = open_checkpoints(project_dir, &config, &mut notices);
     let mut agent = Agent {
         client,
         model: config.model.clone(),
@@ -73,7 +72,7 @@ pub async fn start(
         compaction: Compaction::Ready,
         usage_by_model: BTreeMap::new(),
         routed_providers: BTreeMap::new(),
-        checkpoints,
+        undo: Undo::from_config(&config.git),
         turn_checkpoint: None,
         inbox: Inbox::default(),
         config,
@@ -98,35 +97,6 @@ fn add_delegate(agent: &mut Agent, events: &Events) {
         events: events.clone(),
     };
     agent.tools.push(Arc::new(delegate));
-}
-
-/// The project's checkpoint store when checkpoints or auto-commit are on;
-/// when it cannot be opened, the session runs without and says why. So it
-/// does in the home folder or above, where a checkpoint would copy every
-/// file the user has.
-fn open_checkpoints(
-    project_dir: &Path,
-    config: &Config,
-    notices: &mut Vec<String>,
-) -> Option<Checkpoints> {
-    if !config.git.checkpoints && !config.git.auto_commit {
-        return None;
-    }
-    if std::env::home_dir().is_some_and(|home| home.starts_with(project_dir)) {
-        notices.push(
-            "No /undo or auto-commit here: they would copy your whole home folder. \
-             Start Prodip in a project folder to have them."
-                .to_string(),
-        );
-        return None;
-    }
-    match Checkpoints::open(project_dir) {
-        Ok(checkpoints) => Some(checkpoints),
-        Err(error) => {
-            notices.push(format!("No checkpoints this session: {error}"));
-            None
-        }
-    }
 }
 
 /// What every tool call gets: the folders, the sandbox, and the channel

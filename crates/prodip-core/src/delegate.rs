@@ -21,6 +21,7 @@ use crate::message::{Message, Usage};
 use crate::permissions::SessionGrants;
 use crate::plugins::hooks::Hooks;
 use crate::tool::{BoxFuture, Effect, Request, Tool, ToolContext, ToolOutput};
+use crate::undo::Undo;
 use crate::worktree::{self, Worktree};
 use crate::{Error, Result, git, paths};
 
@@ -169,7 +170,7 @@ impl Delegate {
             compaction: Compaction::Ready,
             usage_by_model: BTreeMap::new(),
             routed_providers: BTreeMap::new(),
-            checkpoints: None,
+            undo: Undo::Off,
             turn_checkpoint: None,
             inbox: Inbox::default(),
         }

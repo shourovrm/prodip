@@ -20,7 +20,7 @@ use aws_lc_rs::digest::{SHA256, digest};
 use crate::{Context, Error, Result, git, paths};
 
 /// Checkpoints older than this go when the next one is taken.
-const KEPT_FOR: Duration = Duration::from_hours(30 * 24);
+pub(crate) const KEPT_FOR: Duration = Duration::from_hours(30 * 24);
 
 const IDENTITY: [&str; 4] = [
     "-c",
@@ -85,7 +85,7 @@ impl Checkpoints {
         let mut args = IDENTITY.to_vec();
         args.extend(["commit-tree", tree.as_str(), "-m", label]);
         let commit = self.git(&args).await?.trim().to_string();
-        let id = format!("{:020}", since_1970().as_nanos());
+        let id = new_id();
         self.git(&["update-ref", &reference(&id), &commit]).await?;
         Ok(id)
     }
@@ -174,6 +174,31 @@ impl Checkpoints {
             .await
     }
 
+    /// The size of the files a snapshot of the project would hold.
+    ///
+    /// # Errors
+    /// Fails when git is missing or a git command fails.
+    pub async fn project_bytes(&self) -> Result<u64> {
+        self.prepare_store().await?;
+        let files = self
+            .git(&[
+                "ls-files",
+                "-z",
+                "--cached",
+                "--others",
+                "--exclude-standard",
+            ])
+            .await?;
+        let mut bytes = 0;
+        for file in files.split('\0').filter(|file| !file.is_empty()) {
+            // A file deleted since the last snapshot is still listed.
+            if let Ok(metadata) = std::fs::symlink_metadata(self.project_dir.join(file)) {
+                bytes += metadata.len();
+            }
+        }
+        Ok(bytes)
+    }
+
     async fn prepare_store(&self) -> Result<()> {
         if !self.store.exists() {
             // git makes the store itself but not the folders above it, which
@@ -214,13 +239,9 @@ impl Checkpoints {
         let mut checkpoints = Vec::new();
         for line in listing.lines() {
             let (id, label) = line.split_once('\t').unwrap_or((line, ""));
-            let nanos: u128 = id
-                .parse()
-                .ok()
-                .context(format!("an odd checkpoint name: {line}"))?;
             checkpoints.push(Checkpoint {
                 id: id.to_string(),
-                time_secs: u64::try_from(nanos / 1_000_000_000).unwrap_or(u64::MAX),
+                time_secs: time_of(id)?,
                 label: label.to_string(),
                 files_changed: 0,
             });
@@ -253,11 +274,25 @@ impl Checkpoints {
     }
 }
 
+/// A checkpoint's name: the time now, padded so names sort by age.
+pub(crate) fn new_id() -> String {
+    format!("{:020}", since_1970().as_nanos())
+}
+
+/// When checkpoint `id` was taken, in seconds since 1970.
+pub(crate) fn time_of(id: &str) -> Result<u64> {
+    let nanos: u128 = id
+        .parse()
+        .ok()
+        .context(format!("an odd checkpoint name: {id}"))?;
+    Ok(u64::try_from(nanos / 1_000_000_000).unwrap_or(u64::MAX))
+}
+
 fn reference(id: &str) -> String {
     format!("refs/checkpoints/{id}")
 }
 
-fn since_1970() -> Duration {
+pub(crate) fn since_1970() -> Duration {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
@@ -265,7 +300,7 @@ fn since_1970() -> Duration {
 
 /// A folder name that reads like the project's path and stays unique:
 /// `/home/a/my app` gives `home-a-my-app-1b2c3d4e`.
-fn project_key(project_dir: &Path) -> String {
+pub(crate) fn project_key(project_dir: &Path) -> String {
     let path = project_dir.to_string_lossy();
     let readable: String = path
         .chars()
@@ -322,6 +357,8 @@ mod tests {
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].label, "before Edit: a.txt");
         assert_eq!(listed[0].files_changed, 2);
+        let bytes = checkpoints.project_bytes().await.unwrap();
+        assert_eq!(bytes, 7 + 1 + 3 + 3, "target/ is ignored");
         checkpoints.restore(&first).await.unwrap();
         assert_eq!(fs::read_to_string(project.join("a.txt")).unwrap(), "one");
         assert!(!project.join("new.txt").exists());
