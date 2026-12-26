@@ -198,7 +198,10 @@ pub async fn open_model_list(app: &App, ui: &mut Ui, purpose: Purpose) {
         let Some(saved) = login::saved_logins(ui) else {
             return;
         };
-        login::usable_providers(&saved)
+        let mut usable = login::usable_providers(&saved);
+        // Routers list hundreds of models; first, they would bury the others.
+        usable.sort_by_key(|provider| is_router(provider.id));
+        usable
     };
     ui.flash("Loading the model list…");
     // The flash is only seen if this draw happens before the fetch.
@@ -278,7 +281,7 @@ fn model_item(provider_id: &str, width: usize, model: &ModelInfo) -> PickerItem 
     if model.context_length > 0 {
         details.push(format!("{}k", model.context_length / 1000));
     }
-    if provider_id == providers::OPENROUTER || provider_id == providers::ANONROUTER {
+    if is_router(provider_id) {
         details.push(format!(
             "${:.2}/${:.2} per M",
             model.prompt_price, model.completion_price
@@ -322,6 +325,12 @@ fn open_provider_models(app: &App, ui: &mut Ui) -> Next {
 
 fn routes(entry: &str) -> bool {
     let (provider_id, _) = providers::scoped_model(entry);
+    is_router(provider_id)
+}
+
+/// Whether the service offers other companies' models and routes between
+/// their providers.
+fn is_router(provider_id: &str) -> bool {
     provider_id == providers::OPENROUTER || provider_id == providers::ANONROUTER
 }
 
