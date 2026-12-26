@@ -75,6 +75,7 @@ const SHORTCUTS: &[(&str, &str)] = &[
         "files and folders of the project, suggested as you type",
     ),
     ("#", "at the start: remember this note for the project"),
+    ("!", "at the start: run this command in your own shell"),
     ("Shift+Tab", "cycle the permission mode"),
     ("Ctrl+P", "next scoped model"),
     ("Ctrl+T", "show or hide the model's thinking"),

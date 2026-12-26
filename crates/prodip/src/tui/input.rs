@@ -428,21 +428,30 @@ fn submit(app: &mut App, ui: &mut Ui) -> Next {
 }
 
 /// Sends what was typed during the last run, joined into one message, as
-/// Claude Code does with queued messages.
+/// Claude Code does with queued messages. A `!` command goes alone, so the
+/// messages around it never reach the shell.
 pub fn send_queued(app: &mut App, ui: &mut Ui) -> Next {
-    if ui.queued.is_empty() {
-        return Next::Wait;
-    }
+    let is_command = |(text, _): &(String, Vec<Part>)| text.starts_with('!');
+    let count = match ui.queued.first() {
+        None => return Next::Wait,
+        Some(first) if is_command(first) => 1,
+        Some(_) => ui
+            .queued
+            .iter()
+            .position(is_command)
+            .unwrap_or(ui.queued.len()),
+    };
     let mut texts = Vec::new();
     let mut pictures = Vec::new();
-    for (text, attached) in ui.queued.drain(..) {
+    for (text, attached) in ui.queued.drain(..count) {
         texts.push(text);
         pictures.extend(attached);
     }
     submit_text(app, ui, texts.join("\n\n"), pictures)
 }
 
-/// A command, a note to remember (`#`), or a message for the model.
+/// A command, a note to remember (`#`), a shell command (`!`), or a message
+/// for the model.
 fn submit_text(app: &mut App, ui: &mut Ui, text: String, pictures: Vec<Part>) -> Next {
     ui.scroll = 0;
     if text.starts_with('/') {
@@ -451,6 +460,12 @@ fn submit_text(app: &mut App, ui: &mut Ui, text: String, pictures: Vec<Part>) ->
     if let Some(note) = text.strip_prefix('#') {
         slash::remember(app, ui, note.trim());
         return Next::Wait;
+    }
+    if let Some(command) = text.strip_prefix('!') {
+        if command.trim().is_empty() {
+            return Next::Wait;
+        }
+        return Next::Shell(command.trim().to_string());
     }
     ui.transcript.push(Item::User(text.clone()));
     show_attached_pictures(ui, &pictures);

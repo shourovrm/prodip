@@ -4,7 +4,7 @@ use std::io;
 use std::time::{Duration, Instant};
 
 use crossterm::event::Event as TerminalEvent;
-use prodip_core::agent::{Event, Outcome};
+use prodip_core::agent::{Agent, Event, Events, Outcome};
 use prodip_core::message::{Message, Part, Role};
 use prodip_core::tool::ToolOutput;
 use prodip_core::{permissions, prompt};
@@ -26,10 +26,21 @@ const PICTURE_COLUMNS: u16 = 32;
 const PICTURE_ROWS: u16 = 9;
 const COMPACTED: &str = "Compacted the conversation into a summary.";
 
-/// What a run does: answer a message, or compact the conversation.
+/// What a run does: answer a message, run the user's own `!` command, or
+/// compact the conversation.
 pub enum Job {
     Send(Message),
+    Shell(String),
     Compact(String),
+}
+
+async fn start(agent: &mut Agent, job: Job, events: &Events) -> prodip_core::Result<Outcome> {
+    match job {
+        Job::Send(message) => return agent.send(message, events).await,
+        Job::Shell(command) => agent.run_user_command(&command, events).await?,
+        Job::Compact(focus) => agent.compact(Some(&focus), events).await?,
+    }
+    Ok(Outcome::Answered)
 }
 
 /// One run of the agent. The run is a future borrowed from `app.agent`;
@@ -48,15 +59,7 @@ pub async fn run(
     let result = {
         let agent = &mut app.agent;
         let events = &app.events_sender;
-        let run = async move {
-            match job {
-                Job::Send(message) => agent.send(message, events).await,
-                Job::Compact(focus) => agent
-                    .compact(Some(&focus), events)
-                    .await
-                    .map(|()| Outcome::Answered),
-            }
-        };
+        let run = start(agent, job, events);
         tokio::pin!(run);
         loop {
             tokio::select! {

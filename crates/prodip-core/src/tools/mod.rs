@@ -21,7 +21,7 @@ use serde_json::Value;
 use crate::tool::Tool;
 
 pub use ask_user::AskUser;
-pub use bash::Bash;
+pub use bash::{Bash, run_for_user};
 pub use edit::Edit;
 pub use propose_skill::ProposeSkill;
 pub use read::Read;

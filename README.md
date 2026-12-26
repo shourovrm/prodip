@@ -47,6 +47,7 @@ prodip "fix the test"  # one request, answered on standard output
   project and `/tmp` writable, and folders such as `~/.ssh` hidden. Linux
   uses bubblewrap, macOS `sandbox-exec`. Windows has none, so use WSL2
   there for one. `sudo` asks for the password in a system dialog.
+  `!command` runs a command of your own outside the sandbox.
 - **Checkpoints:** a hidden git store saves the files before each turn
   changes them. `/undo` restores the last turn, `/rewind` any earlier one.
   Committing after each turn is optional (`[git] auto_commit`). Neither

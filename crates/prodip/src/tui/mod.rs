@@ -62,6 +62,8 @@ pub struct App {
 pub enum Next {
     Wait,
     Send(Message),
+    /// `!`: a command for the user's own shell.
+    Shell(String),
     /// `/compact`, with what the summary should keep.
     Compact(String),
     /// A model list, which may have to be fetched first.
@@ -191,6 +193,7 @@ async fn act(
                 return Ok(true);
             }
             Next::Send(message) => turn::Job::Send(message),
+            Next::Shell(command) => turn::Job::Shell(command),
             Next::Compact(focus) => turn::Job::Compact(focus),
         };
         turn::run(app, ui, terminal_events, job).await?;

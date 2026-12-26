@@ -25,7 +25,7 @@ use crate::session::Session;
 use crate::tool::{Effect, Request, Tool, ToolContext, ToolOutput};
 use crate::tools::resolve_path;
 use crate::worktree::Worktree;
-use crate::{Error, Result, compact, prompt, title};
+use crate::{Error, Result, compact, prompt, title, tools};
 
 /// What the screen hears about a run, in order.
 #[derive(Debug)]
@@ -182,6 +182,39 @@ impl Agent {
         let outcome = self.run_turn(user_message, events).await?;
         self.commit_turn(events).await;
         Ok(outcome)
+    }
+
+    /// Runs a `!` command the user typed. The model is not asked, but the
+    /// command and its output join the conversation, so the next message can
+    /// refer to them.
+    ///
+    /// # Errors
+    /// Fails when the session cannot be written.
+    pub async fn run_user_command(&mut self, command: &str, events: &Events) -> Result<()> {
+        self.close_interrupted_calls()?;
+        let call = ToolCall {
+            id: format!("user-{}", self.messages.len()),
+            name: "!".to_string(),
+            arguments: json!({ "command": command }).to_string(),
+        };
+        events.send(Event::ToolStarted(call.clone())).ok();
+        let output = tools::run_for_user(command, &self.context.project_dir)
+            .await
+            .unwrap_or_else(|error| ToolOutput::error(error.to_string()));
+        let shown = tools::cut_to_limit(
+            output.text.clone(),
+            self.config.limits.tool_output_chars,
+            "The user saw all of it.",
+        );
+        events
+            .send(Event::ToolFinished {
+                call_id: call.id,
+                output,
+            })
+            .ok();
+        self.record(Message::user(format!(
+            "I ran this command myself:\n$ {command}\n{shown}"
+        )))
     }
 
     async fn run_turn(&mut self, user_message: Message, events: &Events) -> Result<Outcome> {
@@ -1174,6 +1207,20 @@ mod tests {
         assert_eq!(log.trim(), "feat: add made.txt");
         std::fs::remove_dir_all(&project).unwrap();
         std::fs::remove_dir_all(&store).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_user_command_joins_the_conversation_without_a_model_call() {
+        let project = temp_project("user-command");
+        let mut agent = agent_for("http://127.0.0.1:9", &project);
+        let (sender, _receiver) = mpsc::unbounded_channel();
+        agent.run_user_command("echo hi", &sender).await.unwrap();
+        assert_eq!(agent.messages.len(), 1);
+        assert_eq!(
+            agent.messages[0].text(),
+            "I ran this command myself:\n$ echo hi\nhi\n"
+        );
+        std::fs::remove_dir_all(&project).unwrap();
     }
 
     #[tokio::test]

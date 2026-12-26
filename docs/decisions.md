@@ -614,3 +614,17 @@ login in this environment); tests use local servers.
   disappeared meanwhile.
 - A tool call is shown before its checkpoint is taken, so the wait in a
   large project has a visible cause.
+
+## D-034 · 2026-12-27 · `!` runs the user's own command outside the sandbox
+
+- A message that starts with `!` runs in bash, in the project folder, with
+  the user's environment, no sandbox and no permission check. The sandbox
+  guards against what the model decides to run; here the user typed the
+  command. The model cannot use `!`.
+- The command and its output join the conversation without a model call, so
+  the next message can refer to them, as in Claude Code.
+- It ends when bash ends. Programs it left in the background live on, which
+  is how `!~/.config/polybar/launch.sh` restarts a panel. There is no time
+  limit; Esc stops the command.
+- Among queued messages a `!` command goes alone, so no other text reaches
+  the shell.
