@@ -77,8 +77,7 @@ impl StyledLine {
 }
 
 /// Renders markdown into lines at most `width` columns wide. Code blocks
-/// and table rows are cut at the width instead of wrapped, so their columns
-/// stay aligned.
+/// are cut at the width instead of wrapped, so their columns stay aligned.
 #[must_use]
 pub fn render(markdown: &str, width: usize) -> Vec<StyledLine> {
     let width = width.max(1);
@@ -181,8 +180,7 @@ fn render_line(line: &str, width: usize) -> Vec<StyledLine> {
         return vec![StyledLine::plain(LineKind::Rule, "─".repeat(width))];
     }
     if trimmed.starts_with('|') {
-        let row = cut_to_width(trimmed, width);
-        return vec![StyledLine::plain(LineKind::Table, row)];
+        return table_lines(trimmed, width);
     }
     if let Some((level, text)) = heading(trimmed) {
         let spans = inline_spans(text, BOLD);
@@ -197,6 +195,23 @@ fn render_line(line: &str, width: usize) -> Vec<StyledLine> {
     }
     let spans = inline_spans(trimmed, SpanStyle::default());
     wrapped(&LineKind::Text, &spans, width, &NO_INDENT)
+}
+
+/// A table row. One that fits keeps the spaces that align its columns; a
+/// longer one wraps, because a link cut short cannot be opened.
+fn table_lines(row: &str, width: usize) -> Vec<StyledLine> {
+    let is_separator = row.chars().all(|c| matches!(c, '|' | '-' | ':' | ' '));
+    if is_separator {
+        return vec![StyledLine::plain(LineKind::Table, cut_to_width(row, width))];
+    }
+    let spans = inline_spans(row, SpanStyle::default());
+    if spans_width(&spans) <= width {
+        return vec![StyledLine {
+            kind: LineKind::Table,
+            spans,
+        }];
+    }
+    wrapped(&LineKind::Table, &spans, width, &NO_INDENT)
 }
 
 /// A list item whose wrapped lines line up under its text.
@@ -622,6 +637,24 @@ mod tests {
             ["Plan", "│ careful", "──────────", "| a | b |"]
         );
         assert!(lines[0].spans[0].style.bold);
+    }
+
+    #[test]
+    fn table_rows_show_links_and_wrap_instead_of_losing_them() {
+        let table = "| a    | b |\n|------|---|\n| [docs](https://docs.rs) | free |";
+        let lines = render(table, 20);
+        assert_eq!(
+            texts(&lines),
+            [
+                "| a    | b |",
+                "|------|---|",
+                "| docs",
+                "(https://docs.rs) |",
+                "free |"
+            ]
+        );
+        assert_eq!(lines[2].spans[1].style.kind, SpanKind::Link);
+        assert_eq!(lines[3].spans[0].style.kind, SpanKind::Link);
     }
 
     #[test]
