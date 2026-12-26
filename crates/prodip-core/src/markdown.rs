@@ -295,8 +295,8 @@ fn wrapped(kind: &LineKind, spans: &[Span], width: usize, indent: &Indent) -> Ve
     lines
 }
 
-/// Inline markdown to spans: `code`, **bold**, *italic*, ~~strike~~ and
-/// [text](url). A marker opens only before text, so `2 * 3` stays as it is.
+/// Inline markdown to spans: `code`, **bold**, *italic*, ~~strike~~,
+/// [text](url) and web addresses on their own. A marker opens only before text, so `2 * 3` stays as it is.
 fn inline_spans(text: &str, base: SpanStyle) -> Vec<Span> {
     let mut builder = SpanBuilder {
         spans: Vec::new(),
@@ -315,6 +315,13 @@ fn inline_spans(text: &str, base: SpanStyle) -> Vec<Span> {
         {
             builder.push_link(&link);
             rest = &rest[link.length..];
+            continue;
+        }
+        if !builder.style.is_code()
+            && let Some(address) = bare_address(rest)
+        {
+            builder.push_address(address);
+            rest = &rest[address.len()..];
             continue;
         }
         builder.text.push(character);
@@ -343,6 +350,17 @@ impl SpanBuilder {
     fn set_style(&mut self, style: SpanStyle) {
         self.flush();
         self.style = style;
+    }
+
+    fn push_address(&mut self, address: &str) {
+        self.flush();
+        self.spans.push(Span {
+            text: address.to_string(),
+            style: SpanStyle {
+                kind: SpanKind::Link,
+                ..self.style
+            },
+        });
     }
 
     /// The link text, then its address in brackets when it differs.
@@ -450,6 +468,31 @@ fn link_at(rest: &str) -> Option<Link<'_>> {
         url,
         length: text.len() + url.len() + 4,
     })
+}
+
+/// The web address `rest` starts with, up to a space, a table's `|` or a
+/// marker that closes bold text or code.
+fn bare_address(rest: &str) -> Option<&str> {
+    if !rest.starts_with("https://") && !rest.starts_with("http://") {
+        return None;
+    }
+    let end = rest
+        .find(|c: char| c.is_whitespace() || matches!(c, '|' | '*' | '`'))
+        .unwrap_or(rest.len());
+    web_address(&rest[..end])
+}
+
+/// The `http://` or `https://` address in `word`, without the brackets
+/// and punctuation of the sentence around it.
+#[must_use]
+pub fn web_address(word: &str) -> Option<&str> {
+    let start = word.find("https://").or_else(|| word.find("http://"))?;
+    let address = word[start..].trim_end_matches(['.', ',', ';', ':', '"', '\'', '>', ']']);
+    // A closing bracket belongs to the address only when it opened one too.
+    if address.ends_with(')') && !address.contains('(') {
+        return Some(&address[..address.len() - 1]);
+    }
+    Some(address)
 }
 
 /// Greedy word wrap. Words longer than the width are broken.
@@ -617,6 +660,26 @@ mod tests {
         let lines = render("see [docs](https://docs.rs) now", 80);
         assert_eq!(lines[0].text(), "see docs (https://docs.rs) now");
         assert_eq!(lines[0].spans[1].style.kind, SpanKind::Link);
+    }
+
+    #[test]
+    fn addresses_on_their_own_are_links_without_the_punctuation_around_them() {
+        let text = "see https://a.io/x_y, (https://b.io) **https://c.io** `https://d.io`";
+        let lines = render(text, 80);
+        let addresses: Vec<&str> = lines[0]
+            .spans
+            .iter()
+            .filter(|span| span.style.kind == SpanKind::Link)
+            .map(|span| span.text.as_str())
+            .collect();
+        assert_eq!(
+            addresses,
+            ["https://a.io/x_y", "https://b.io", "https://c.io"]
+        );
+        assert_eq!(
+            lines[0].text(),
+            "see https://a.io/x_y, (https://b.io) https://c.io https://d.io"
+        );
     }
 
     #[test]

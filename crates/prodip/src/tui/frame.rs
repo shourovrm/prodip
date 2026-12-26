@@ -12,6 +12,8 @@ use crossterm::style::{
 };
 use crossterm::terminal::{BeginSynchronizedUpdate, EndSynchronizedUpdate};
 
+use prodip_core::markdown::web_address;
+
 use super::picture;
 use super::text::{Line, PicturePlace, Style, char_width};
 
@@ -125,7 +127,7 @@ impl Frame {
             word.push_str(&self.text_of(bottom, first..last));
             bottom_end = last;
         }
-        web_address(&word)
+        web_address(&word).map(String::from)
     }
 
     /// The columns of the word that covers `column`, end excluded.
@@ -211,18 +213,6 @@ impl Frame {
         let start = usize::from(row) * usize::from(self.width);
         &self.cells[start..start + usize::from(self.width)]
     }
-}
-
-/// The `http://` or `https://` address in `word`, without the brackets
-/// and punctuation of the sentence around it.
-fn web_address(word: &str) -> Option<String> {
-    let start = word.find("https://").or_else(|| word.find("http://"))?;
-    let mut address = word[start..].trim_end_matches(['.', ',', ';', ':', '"', '\'', '>', ']']);
-    // A closing bracket belongs to the address only when it opened one too.
-    if address.ends_with(')') && !address.contains('(') {
-        address = &address[..address.len() - 1];
-    }
-    Some(address.to_string())
 }
 
 /// Writes frames to the terminal, remembering the last one.
