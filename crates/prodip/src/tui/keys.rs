@@ -52,8 +52,8 @@ pub enum Action {
     ToggleThinking,
     /// Ctrl+L: draw the whole window again.
     Redraw,
-    /// Ctrl+O: the latest tool call's whole output.
-    ShowDetails,
+    /// Ctrl+O: every tool call in full, or cut to a preview.
+    ToggleTools,
     /// Ctrl+A: the subagents dashboard.
     ShowAgents,
     /// Ctrl+G: the sessions dashboard, on the session that waits for an answer.
@@ -116,7 +116,7 @@ fn control_action(code: KeyCode) -> Action {
         KeyCode::Char('p') => Action::CycleModel,
         KeyCode::Char('t') => Action::ToggleThinking,
         KeyCode::Char('l') => Action::Redraw,
-        KeyCode::Char('o') => Action::ShowDetails,
+        KeyCode::Char('o') => Action::ToggleTools,
         KeyCode::Char('s') => Action::Save,
         KeyCode::Home => Action::ScrollTop,
         KeyCode::End => Action::ScrollBottom,

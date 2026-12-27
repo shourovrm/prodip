@@ -655,3 +655,16 @@ Replaces the 250 ms limit in D-028 and adds a crate to the list in D-018.
   during its one unanswered later check are lost.
 - rustix (only on Unix, feature `event`) gives `poll()`, which the standard
   library lacks. crossterm already brings it in, so it adds no package.
+
+## D-037 · 2026-12-27 · Tool output expands in place
+
+Replaces the window for tool output in D-026.
+- A click on a cut tool call shows its whole command and output where it
+  stands in the conversation, and a second click cuts it again, as in Claude
+  Code. A call with nothing hidden does not react.
+- Ctrl+O does the same for every tool call, and for later ones until it is
+  pressed again.
+- The window above the input opened on any click on a tool call, even one
+  meant to focus the terminal, and stayed there while the conversation went
+  on. Reports such as `/help` and `/cost` keep it.
+- The preview counts wrapped rows, so one very long line is cut too.

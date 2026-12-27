@@ -92,7 +92,7 @@ const SHORTCUTS: &[(&str, &str)] = &[
     ("Ctrl+U, Ctrl+K", "delete to the start or end of the line"),
     ("Ctrl+Y", "put back the text these keys deleted last"),
     ("Ctrl+L", "draw the window again"),
-    ("Ctrl+O", "the last tool call's whole output"),
+    ("Ctrl+O", "show or hide the whole output of every tool call"),
     ("Ctrl+S", "save the marks in /scoped-models"),
     ("Ctrl+A", "the subagents dashboard"),
     ("Ctrl+G", "answer the session that waits for you"),

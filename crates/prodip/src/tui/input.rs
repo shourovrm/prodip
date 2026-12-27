@@ -19,7 +19,7 @@ use super::dashboard::{self, Board, Dashboard};
 use super::keys::{self, Action};
 use super::question::Progress;
 use super::sessions::Peers;
-use super::transcript::{Details, Item};
+use super::transcript::Item;
 use super::view::{Purpose, Selection, Ui, Window};
 use super::{App, Next, agents, clipboard, login, slash, turn};
 
@@ -194,17 +194,19 @@ fn on_view_key(ui: &mut Ui, action: Action) -> bool {
         Action::Redraw => ui.screen.invalidate(),
         Action::CycleMode => ui.mode = permissions::next_mode(ui.mode),
         Action::Paste => paste(ui),
-        Action::ShowDetails => {
-            let details = ui.transcript.last_details(usize::from(ui.size.0));
-            show_details(ui, details);
-        }
+        Action::ToggleTools => ui.transcript.toggle_all_tools(),
         _ => return false,
     }
     true
 }
 
-/// A click on a subagent's block opens its work; on a tool call, its output.
+/// A click on a subagent's block opens its work; on a tool call, it shows
+/// or hides the rest of the output.
 fn on_click(ui: &mut Ui, row: usize) {
+    // The full dashboard covers the conversation.
+    if ui.dashboard.is_some_and(|dashboard| dashboard.full) {
+        return;
+    }
     if let Some(id) = ui.transcript.subagent_at(row) {
         let selected = ui.subagents.iter().position(|subagent| subagent.id == id);
         ui.dashboard = Some(Dashboard {
@@ -214,19 +216,8 @@ fn on_click(ui: &mut Ui, row: usize) {
         });
         return;
     }
-    let details = ui.transcript.details_at(row, usize::from(ui.size.0));
-    show_details(ui, details);
-}
-
-/// Opens a tool call's whole output in a window above the input.
-fn show_details(ui: &mut Ui, details: Option<Details>) {
-    if let Some(Details { title, lines }) = details {
-        ui.window = Some(Window::Text {
-            title,
-            lines,
-            scroll: 0,
-        });
-    }
+    let width = usize::from(ui.size.0);
+    ui.scroll = ui.transcript.toggle_tool_at(row, width, ui.scroll);
 }
 
 /// Up and Down move in the suggestions, Tab takes one, and Enter takes

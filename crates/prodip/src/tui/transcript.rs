@@ -17,7 +17,7 @@ use super::text::{
 };
 use super::theme;
 
-/// Lines of a tool result shown under its call; the model sees all of it.
+/// Rows of a tool result shown until it is expanded; the model sees all of it.
 const RESULT_PREVIEW_LINES: usize = 3;
 const DIFF_PREVIEW_LINES: usize = 12;
 
@@ -45,6 +45,8 @@ pub enum Item {
 
 struct Entry {
     item: Item,
+    /// Whether a tool call shows its whole command and output.
+    expanded: bool,
     /// The lines, with the width and theme generation they were made for.
     rendered: Option<((usize, u32), Vec<Line>)>,
 }
@@ -53,6 +55,8 @@ struct Entry {
 pub struct Transcript {
     entries: Vec<Entry>,
     pub show_thinking: bool,
+    /// What Ctrl+O last chose; new tool calls start this way.
+    expand_tools: bool,
     /// The entry each line of the last visible window came from; None for
     /// the blank line after each entry.
     shown: Vec<Option<usize>>,
@@ -62,6 +66,7 @@ impl Transcript {
     pub fn push(&mut self, item: Item) {
         self.entries.push(Entry {
             item,
+            expanded: self.expand_tools,
             rendered: None,
         });
     }
@@ -75,6 +80,7 @@ impl Transcript {
         if let Some(Entry {
             item: Item::Assistant(answer),
             rendered,
+            ..
         }) = self.entries.last_mut()
         {
             answer.push_str(text);
@@ -88,6 +94,7 @@ impl Transcript {
         if let Some(Entry {
             item: Item::Thinking(thought),
             rendered,
+            ..
         }) = self.entries.last_mut()
         {
             thought.push_str(text);
@@ -119,6 +126,43 @@ impl Transcript {
         }
     }
 
+    /// Expands every tool call, or cuts them all to previews again.
+    pub fn toggle_all_tools(&mut self) {
+        self.expand_tools = !self.expand_tools;
+        for entry in &mut self.entries {
+            if matches!(entry.item, Item::Tool { .. }) {
+                entry.expanded = self.expand_tools;
+                entry.rendered = None;
+            }
+        }
+    }
+
+    /// Expands or collapses the tool call on `row` of the last visible
+    /// window, when it has more to show. Takes and returns how many lines the
+    /// window is scrolled up, so that the call's first line stays in place.
+    pub fn toggle_tool_at(&mut self, row: usize, width: usize, from_bottom: usize) -> usize {
+        let Some(&Some(index)) = self.shown.get(row) else {
+            return from_bottom;
+        };
+        let starts_above_window = self.shown.first() == Some(&Some(index));
+        let entry = &mut self.entries[index];
+        let Item::Tool { call, output } = &entry.item else {
+            return from_bottom;
+        };
+        if !has_more(call, output.as_ref(), width) {
+            return from_bottom;
+        }
+        let before = tool_lines(call, output.as_ref(), width, entry.expanded).len();
+        entry.expanded = !entry.expanded;
+        let after = tool_lines(call, output.as_ref(), width, entry.expanded).len();
+        entry.rendered = None;
+        // Its first line is out of sight, so what follows it stays in place.
+        if starts_above_window {
+            return from_bottom;
+        }
+        (from_bottom + after).saturating_sub(before)
+    }
+
     pub fn last_answer(&self) -> Option<&str> {
         self.entries
             .iter()
@@ -145,14 +189,15 @@ impl Transcript {
                 .as_ref()
                 .is_none_or(|(made, _)| *made != made_for)
             {
-                entry.rendered = Some((made_for, render(&entry.item, width, self.show_thinking)));
+                let lines = render(&entry.item, width, self.show_thinking, entry.expanded);
+                entry.rendered = Some((made_for, lines));
             }
             total += entry
                 .rendered
                 .as_ref()
                 .map_or(0, |(_, lines)| lines.len() + 1);
         }
-        let end = total.saturating_sub(from_bottom);
+        let end = total - from_bottom.min(total.saturating_sub(height));
         let start = end.saturating_sub(height);
         // Each item is followed by a blank line.
         let blank = Line::default();
@@ -189,7 +234,7 @@ impl Transcript {
     pub fn tail_text(&self, width: usize, count: usize) -> String {
         let mut lines = Vec::new();
         for entry in self.entries.iter().rev() {
-            let rendered = render(&entry.item, width, false);
+            let rendered = render(&entry.item, width, false, false);
             lines.extend(rendered.iter().rev().map(Line::text));
             if lines.len() >= count {
                 break;
@@ -219,51 +264,9 @@ impl Transcript {
             _ => None,
         }
     }
-
-    /// The full output of the tool call on `row` of the last visible window.
-    pub fn details_at(&self, row: usize, width: usize) -> Option<Details> {
-        let index = (*self.shown.get(row)?)?;
-        details(&self.entries[index].item, width)
-    }
-
-    /// The full output of the latest tool call that has one.
-    pub fn last_details(&self, width: usize) -> Option<Details> {
-        self.entries
-            .iter()
-            .rev()
-            .find_map(|entry| details(&entry.item, width))
-    }
 }
 
-/// A tool call's title and its whole output, for a window above the input.
-pub struct Details {
-    pub title: String,
-    pub lines: Vec<Line>,
-}
-
-fn details(item: &Item, width: usize) -> Option<Details> {
-    let Item::Tool {
-        call,
-        output: Some(output),
-    } = item
-    else {
-        return None;
-    };
-    let lines = match output.diff.as_ref().filter(|_| !output.is_error) {
-        Some(diff) => diff::lines(diff, width),
-        None => output
-            .text
-            .lines()
-            .map(|text_line| Line::plain(&text_line.replace('\t', "    ")))
-            .collect(),
-    };
-    Some(Details {
-        title: format!("{}  {}", call.name, call_summary(&call.arguments)),
-        lines,
-    })
-}
-
-fn render(item: &Item, width: usize, show_thinking: bool) -> Vec<Line> {
+fn render(item: &Item, width: usize, show_thinking: bool, expanded: bool) -> Vec<Line> {
     match item {
         Item::Lines(lines) => lines
             .iter()
@@ -272,7 +275,7 @@ fn render(item: &Item, width: usize, show_thinking: bool) -> Vec<Line> {
         Item::User(text) => user_lines(text, width),
         Item::Assistant(text) => answer_lines(text, width),
         Item::Thinking(text) => thinking_lines(text, width, show_thinking),
-        Item::Tool { call, output } => tool_lines(call, output.as_ref(), width),
+        Item::Tool { call, output } => tool_lines(call, output.as_ref(), width, expanded),
         Item::Notice(text) => wrap_line(&Line::styled(text, Style::color(CLAY)), width, 0),
         Item::Error(text) => wrap_line(
             &Line::styled(&format!("error: {text}"), Style::color(ERROR)),
@@ -371,50 +374,84 @@ fn thinking_lines(text: &str, width: usize, show: bool) -> Vec<Line> {
     lines
 }
 
-/// `● bash  git status`, then a preview of the result or the diff.
-fn tool_lines(call: &ToolCall, output: Option<&ToolOutput>, width: usize) -> Vec<Line> {
+/// `● bash  git status`, then a preview of the result or the diff; expanded,
+/// the whole command and all of the output.
+fn tool_lines(
+    call: &ToolCall,
+    output: Option<&ToolOutput>,
+    width: usize,
+    expanded: bool,
+) -> Vec<Line> {
+    let expanded = expanded && has_more(call, output, width);
+    let argument = if expanded {
+        main_argument(&call.arguments)
+    } else {
+        call_summary(&call.arguments)
+    };
+    let mut argument_lines = argument.lines();
     let mut head = Line::default();
     head.push("● ", Style::color(ACCENT));
     head.push(&call.name, Style::default().bold());
     head.push(
-        &format!("  {}", call_summary(&call.arguments)),
+        &format!("  {}", argument_lines.next().unwrap_or_default()),
         Style::color(DIM),
     );
     let mut lines = wrap_line(&head, width, 2);
-    let Some(output) = output else {
-        return lines;
-    };
-    if let Some(diff) = output.diff.as_ref().filter(|_| !output.is_error) {
-        let diff_lines = diff::lines(diff, width);
-        lines.extend(diff_lines.iter().take(DIFF_PREVIEW_LINES).cloned());
-        if diff_lines.len() > DIFF_PREVIEW_LINES {
-            lines.push(more_lines(diff_lines.len() - DIFF_PREVIEW_LINES));
-        }
+    for text_line in argument_lines {
+        let line = Line::styled(&format!("  {text_line}"), Style::color(DIM));
+        lines.extend(wrap_line(&line, width, 2));
+    }
+
+    let (output_lines, preview) = output.map_or_else(Default::default, |output| {
+        (output_lines(output, width), preview_lines(output))
+    });
+    if expanded {
+        lines.extend(output_lines);
+        lines.push(Line::styled("    click to collapse", Style::color(DIM)));
         return lines;
     }
-    lines.extend(result_lines(output, width));
+    let hidden = output_lines.len().saturating_sub(preview);
+    lines.extend(output_lines.into_iter().take(preview));
+    if hidden > 0 {
+        let note = format!("    … {hidden} more lines · click to expand");
+        lines.push(Line::styled(&note, Style::color(DIM)));
+    }
     lines
 }
 
-fn result_lines(output: &ToolOutput, width: usize) -> Vec<Line> {
+/// Whether the preview leaves out part of the command or the output.
+fn has_more(call: &ToolCall, output: Option<&ToolOutput>, width: usize) -> bool {
+    main_argument(&call.arguments) != call_summary(&call.arguments)
+        || output.is_some_and(|output| output_lines(output, width).len() > preview_lines(output))
+}
+
+/// The diff to show instead of the text; an error shows its text.
+fn shown_diff(output: &ToolOutput) -> Option<&str> {
+    output.diff.as_deref().filter(|_| !output.is_error)
+}
+
+fn preview_lines(output: &ToolOutput) -> usize {
+    if shown_diff(output).is_some() {
+        DIFF_PREVIEW_LINES
+    } else {
+        RESULT_PREVIEW_LINES
+    }
+}
+
+/// All of a tool's diff or text, long lines wrapped.
+fn output_lines(output: &ToolOutput, width: usize) -> Vec<Line> {
+    if let Some(diff) = shown_diff(output) {
+        return diff::lines(diff, width);
+    }
     let style = Style::color(if output.is_error { ERROR } else { DIM });
-    let text_lines: Vec<&str> = output.text.lines().collect();
     let mut lines = Vec::new();
-    for (index, text_line) in text_lines.iter().take(RESULT_PREVIEW_LINES).enumerate() {
+    for (index, text_line) in output.text.lines().enumerate() {
         let lead = if index == 0 { "  ⎿ " } else { "    " };
-        let shown = truncate(&text_line.replace('\t', "    "), width.saturating_sub(4));
-        lines.push(Line::styled(&format!("{lead}{shown}"), style));
-    }
-    if text_lines.len() > RESULT_PREVIEW_LINES {
-        lines.push(more_lines(text_lines.len() - RESULT_PREVIEW_LINES));
+        let text_line = text_line.replace('\t', "    ");
+        let line = Line::styled(&format!("{lead}{text_line}"), style);
+        lines.extend(wrap_line(&line, width, 4));
     }
     lines
-}
-
-/// The note under a cut block; clicking the block opens all of it.
-fn more_lines(count: usize) -> Line {
-    let note = format!("    … {count} more lines · click or Ctrl+O shows all");
-    Line::styled(&note, Style::color(DIM))
 }
 
 fn picture_lines(place: PicturePlace) -> Vec<Line> {
@@ -469,17 +506,21 @@ fn with_span_style(base: Style, span: SpanStyle) -> Style {
     style
 }
 
-/// The argument a reader most wants to see: the command, path, query or task.
+/// The start of the argument a reader most wants to see, on one line.
 pub fn call_summary(arguments: &str) -> String {
-    let Ok(parsed) = serde_json::from_str::<Value>(arguments) else {
-        return truncate(arguments, 100);
-    };
+    let argument = main_argument(arguments);
+    truncate(argument.lines().next().unwrap_or_default(), 100)
+}
+
+/// The command, path, query or task; all arguments when there is none.
+fn main_argument(arguments: &str) -> String {
+    let parsed: Value = serde_json::from_str(arguments).unwrap_or_default();
     for key in ["command", "path", "url", "query", "task", "prompt", "name"] {
         if let Some(value) = parsed.get(key).and_then(Value::as_str) {
-            return truncate(value.lines().next().unwrap_or_default(), 100);
+            return value.to_string();
         }
     }
-    truncate(arguments, 100)
+    arguments.to_string()
 }
 
 #[cfg(test)]
@@ -517,29 +558,69 @@ mod tests {
             name: "bash".into(),
             arguments: "{}".into(),
         };
-        let lines = tool_lines(&call, Some(&ToolOutput::text("1\n2\n3\n4\n5")), 40);
+        let lines = tool_lines(&call, Some(&ToolOutput::text("1\n2\n3\n4\n5")), 40, false);
         assert_eq!(lines.len(), 5);
         assert!(lines[4].text().contains("2 more lines"));
     }
 
-    #[test]
-    fn a_click_on_a_tool_block_finds_its_whole_output() {
-        let mut transcript = Transcript::default();
-        transcript.push(Item::User("go".into()));
-        transcript.push(Item::Tool {
+    fn finished_call(command: &str, output: &str) -> Item {
+        Item::Tool {
             call: ToolCall {
                 id: "c".into(),
                 name: "bash".into(),
-                arguments: r#"{"command":"seq 5"}"#.into(),
+                arguments: serde_json::json!({ "command": command }).to_string(),
             },
-            output: Some(ToolOutput::text("1\n2\n3\n4\n5")),
-        });
-        transcript.visible(40, 0, 20);
-        assert!(transcript.details_at(0, 40).is_none());
-        assert!(transcript.details_at(1, 40).is_none());
-        let details = transcript.details_at(3, 40).unwrap();
-        assert_eq!(details.title, "bash  seq 5");
-        assert_eq!(details.lines.len(), 5);
-        assert_eq!(transcript.last_details(40).unwrap().lines.len(), 5);
+            output: Some(ToolOutput::text(output)),
+        }
+    }
+
+    #[test]
+    fn a_click_expands_a_cut_tool_call_in_place_and_a_second_one_collapses_it() {
+        let mut transcript = Transcript::default();
+        transcript.push(Item::User("go".into()));
+        transcript.push(finished_call("seq 5", "1\n2\n3\n4\n5"));
+        let (collapsed, _) = transcript.visible(40, 0, 8);
+        assert_eq!(collapsed[2].text(), "● bash  seq 5");
+
+        assert_eq!(transcript.toggle_tool_at(0, 40, 0), 0);
+        let scroll = transcript.toggle_tool_at(3, 40, 0);
+        let (expanded, total) = transcript.visible(40, scroll, 8);
+        assert_eq!(total, 10);
+        assert_eq!(expanded[2].text(), "● bash  seq 5");
+        assert_eq!(expanded[7].text(), "    5");
+
+        let scroll = transcript.toggle_tool_at(3, 40, scroll);
+        assert_eq!(scroll, 0);
+        assert_eq!(
+            texts(&transcript.visible(40, scroll, 8).0),
+            texts(&collapsed)
+        );
+    }
+
+    #[test]
+    fn a_tool_call_shown_whole_does_not_expand() {
+        let mut transcript = Transcript::default();
+        transcript.push(finished_call("seq 2", "1\n2"));
+        let (before, _) = transcript.visible(40, 0, 20);
+        transcript.toggle_tool_at(0, 40, 0);
+        transcript.toggle_all_tools();
+        assert_eq!(texts(&transcript.visible(40, 0, 20).0), texts(&before));
+    }
+
+    #[test]
+    fn expanding_all_shows_whole_commands_and_applies_to_later_calls() {
+        let mut transcript = Transcript::default();
+        transcript.toggle_all_tools();
+        transcript.push(finished_call("cd src\nls", "a"));
+        assert_eq!(
+            texts(&transcript.visible(40, 0, 20).0),
+            [
+                "● bash  cd src",
+                "  ls",
+                "  ⎿ a",
+                "    click to collapse",
+                ""
+            ]
+        );
     }
 }
