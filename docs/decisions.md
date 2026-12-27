@@ -681,3 +681,10 @@ Replaces "the switch lasts for the session" in D-024.
   started with, so they follow the saved model from the next session on.
 - Logging out of the provider in use, when no key is left for it, sets the
   default model again, because Prodip does not start without a key.
+
+## D-039 · 2026-12-27 · Marked models come first
+
+- In `/scoped-models` the saved marks are at the top of the list, as in pi,
+  so they need no search among hundreds of models. Ctrl+S moves newly marked
+  rows up and unmarked ones back to their places; marking alone moves
+  nothing. `/providers` uses the same list and does the same.

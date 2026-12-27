@@ -1,7 +1,7 @@
 //! A list to choose from, filtered as you type: models, sessions. In a
 //! multi-choice list Space or Enter marks an item and Ctrl+S saves, as in
-//! pi's scoped-models list. As in pi, the keys and whether the marks are saved
-//! stay in a footer under the list.
+//! pi's scoped-models list. As in pi, the saved marks come first, and the keys
+//! and whether the marks are saved stay in a footer under the list.
 
 use std::collections::BTreeSet;
 
@@ -24,7 +24,8 @@ pub struct Picker {
     cursor: usize,
     multi: bool,
     chosen: BTreeSet<String>,
-    /// The marks as last saved, to tell the user about unsaved ones.
+    /// The marks as last saved: they come first in the list, and the footer
+    /// tells the user about unsaved ones.
     saved: BTreeSet<String>,
 }
 
@@ -49,22 +50,28 @@ impl Picker {
         picker
     }
 
-    /// Records the current marks as saved.
+    /// Records the current marks as saved, which moves them to the top and
+    /// the unmarked items back to their places.
     pub fn mark_saved(&mut self) {
         self.saved = self.chosen.clone();
     }
 
-    /// The items whose label or key holds every word of the search.
+    /// The items whose label or key holds every word of the search, those with
+    /// a saved mark first. A new mark moves its item only when saved, so rows
+    /// do not jump while marking.
     pub fn matches(&self) -> Vec<&PickerItem> {
         let query = self.query.to_lowercase();
         let words: Vec<&str> = query.split_whitespace().collect();
-        self.items
+        let mut matches: Vec<&PickerItem> = self
+            .items
             .iter()
             .filter(|item| {
                 let haystack = format!("{} {}", item.key, item.label).to_lowercase();
                 words.iter().all(|word| haystack.contains(word))
             })
-            .collect()
+            .collect();
+        matches.sort_by_key(|item| !self.saved.contains(&item.key));
+        matches
     }
 
     pub fn current(&self) -> Option<&PickerItem> {
@@ -220,8 +227,30 @@ mod tests {
             vec![item("a"), item("b"), item("c")],
             &["c".to_string()],
         );
+        picker.down();
         picker.toggle();
         assert_eq!(picker.chosen(), ["a", "c"]);
+    }
+
+    #[test]
+    fn saved_marks_come_first_and_unmarked_items_go_back_to_their_places() {
+        let mut picker = Picker::multi(
+            "scoped",
+            vec![item("a"), item("b"), item("c")],
+            &["b".to_string(), "c".to_string()],
+        );
+        let keys = |picker: &Picker| -> Vec<String> {
+            picker
+                .matches()
+                .iter()
+                .map(|item| item.key.clone())
+                .collect()
+        };
+        assert_eq!(keys(&picker), ["b", "c", "a"]);
+        picker.toggle();
+        assert_eq!(keys(&picker), ["b", "c", "a"]);
+        picker.mark_saved();
+        assert_eq!(keys(&picker), ["c", "a", "b"]);
     }
 
     #[test]
