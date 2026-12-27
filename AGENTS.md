@@ -35,6 +35,9 @@ A new file goes in the directory whose role matches; a new directory is asked fo
   server stands in).
 - `aws-lc-rs` (prodip-core) gives SHA-256 and random bytes for browser
   sign-in; it is the crypto rustls already uses, so it adds no crate.
+- `rustix` (prodip, Unix only) gives `poll()`, so the question for the
+  terminal's background ends at its time limit; crossterm already brings it
+  in (decision D-036).
 - Codex CLI is written in Rust: when a problem comes from choosing Rust, see
   how Codex solved it (decision D-019).
 

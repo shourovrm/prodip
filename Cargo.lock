@@ -1103,6 +1103,7 @@ dependencies = [
  "crossterm",
  "image",
  "prodip-core",
+ "rustix",
  "serde_json",
  "tokio",
 ]

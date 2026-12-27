@@ -20,6 +20,10 @@ static GENERATION: AtomicU32 = AtomicU32::new(0);
 /// Set when the terminal stopped answering; asking again would only make
 /// the probe swallow keys.
 static GAVE_UP: AtomicBool = AtomicBool::new(false);
+/// An answer that comes later than this reaches the key reader, which takes
+/// it for typed text, so the limit is far above a usual reply time.
+#[cfg(unix)]
+const REPLY_LIMIT: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// Asks the terminal for its background. Call it in raw mode and while the
 /// key reader is not reading, or the reader swallows the reply.
@@ -119,11 +123,10 @@ fn is_light((r, g, b): Rgb) -> bool {
 
 /// Sends OSC 11 (the background colour) and then DA1 (device attributes).
 /// Every terminal answers DA1, so the read ends even when OSC 11 gets no
-/// answer; a terminal that answers neither in 250 ms gets no tints.
+/// answer; a terminal that answers neither in time gets no tints.
 #[cfg(unix)]
 fn query_background() -> Option<Rgb> {
-    use std::io::{Read, Write};
-    use std::time::Duration;
+    use std::io::Write;
 
     let mut tty = std::fs::OpenOptions::new()
         .read(true)
@@ -131,20 +134,37 @@ fn query_background() -> Option<Rgb> {
         .open("/dev/tty")
         .ok()?;
     tty.write_all(b"\x1b]11;?\x1b\\\x1b[c").ok()?;
-    let (sender, receiver) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let mut reply = Vec::new();
-        let mut byte = [0; 1];
-        while !ends_with_device_attributes(&reply)
-            && tty.read(&mut byte).is_ok_and(|read| read == 1)
-        {
-            reply.push(byte[0]);
+    parse_background(&read_reply(tty, REPLY_LIMIT)?)
+}
+
+/// Reads up to the DA1 answer; None when it does not come within `limit`.
+/// It reads on the caller's thread: a second thread left waiting here would
+/// take bytes from the key reader, and the rest of each key or mouse
+/// sequence would then show up as typed text.
+#[cfg(unix)]
+fn read_reply(
+    mut tty: impl std::io::Read + std::os::fd::AsFd,
+    limit: std::time::Duration,
+) -> Option<Vec<u8>> {
+    use std::time::Instant;
+
+    use rustix::event::{PollFd, PollFlags, Timespec, poll};
+    use rustix::io::retry_on_intr;
+
+    let deadline = Instant::now() + limit;
+    let mut reply = Vec::new();
+    let mut byte = [0; 1];
+    while !ends_with_device_attributes(&reply) {
+        let left = deadline.saturating_duration_since(Instant::now());
+        let left = Timespec::try_from(left).ok()?;
+        let ready =
+            retry_on_intr(|| poll(&mut [PollFd::new(&tty, PollFlags::IN)], Some(&left))).ok()?;
+        if ready == 0 || tty.read(&mut byte).ok()? == 0 {
+            return None;
         }
-        // Nobody waits any more after the timeout; that is fine.
-        let _ = sender.send(reply);
-    });
-    let reply = receiver.recv_timeout(Duration::from_millis(250)).ok()?;
-    parse_background(&reply)
+        reply.push(byte[0]);
+    }
+    Some(reply)
 }
 
 #[cfg(not(unix))]
@@ -197,6 +217,20 @@ mod tests {
             Some((255, 128, 0))
         );
         assert_eq!(parse_background(b"\x1b[?62c"), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_read_ends_at_the_answer_or_at_the_limit() {
+        use std::io::Write;
+        use std::os::unix::net::UnixStream;
+        use std::time::Duration;
+
+        let (mut terminal, tty) = UnixStream::pair().unwrap();
+        let limit = Duration::from_millis(20);
+        assert_eq!(read_reply(&tty, limit), None);
+        terminal.write_all(b"\x1b[?62cx").unwrap();
+        assert_eq!(read_reply(&tty, limit), Some(b"\x1b[?62c".to_vec()));
     }
 
     #[test]

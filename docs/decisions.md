@@ -642,3 +642,16 @@ Replaces the first point of D-033.
   undo without the shell's changes would restore part of a turn.
 - The folder is measured before the first change of a session, not at the
   start, so starting stays fast.
+
+## D-036 · 2026-12-27 · The background question waits on one thread
+
+Replaces the 250 ms limit in D-028 and adds a crate to the list in D-018.
+- The answer is read with `poll()` and a time limit on the thread that asks.
+  Before, a second thread read it and stayed after the limit. It then took
+  bytes from the key reader, and mouse and key codes filled the input box.
+- The limit is 2 seconds. An answer after the limit is typed into the input
+  box as text; with 250 ms, one that took 0.6 seconds did that. A terminal
+  that never answers delays the start by up to 2 seconds, and keys pressed
+  during its one unanswered later check are lost.
+- rustix (only on Unix, feature `event`) gives `poll()`, which the standard
+  library lacks. crossterm already brings it in, so it adds no package.
