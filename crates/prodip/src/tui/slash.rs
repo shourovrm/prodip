@@ -140,12 +140,18 @@ pub fn remember(app: &App, ui: &mut Ui, note: &str) {
     }
 }
 
+/// Moves the conversation to `model` and starts new sessions with it.
 fn set_model(app: &mut App, ui: &mut Ui, model: &str) {
     app.agent.model = model.to_string();
     app.agent.context_window = None;
     ui.model = model.to_string();
     ui.context_window = None;
     ui.flash(&format!("model: {model}"));
+    if let Err(error) = config::save_model(app.agent.client.provider().id, model) {
+        ui.transcript.push(Item::Error(format!(
+            "could not save the model for new sessions: {error}"
+        )));
+    }
 }
 
 /// Ctrl+P: the scoped model after the current one, on its own provider.

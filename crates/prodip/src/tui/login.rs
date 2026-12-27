@@ -1,14 +1,15 @@
 //! `/login` and `/logout`: signing in to a provider and
 //! moving the conversation to it. A browser sign-in is waited for here,
 //! with Esc to cancel; an API key is typed or pasted into a window that
-//! shows only dots. The switch lasts for this session, as `/model` does;
-//! `provider` in config.toml sets the one a new session starts with.
+//! shows only dots. New sessions start with the provider once one of its
+//! models is chosen.
 
 use std::io;
 use std::sync::Arc;
 
 use crossterm::event::{Event as TerminalEvent, KeyCode, KeyEventKind, KeyModifiers};
 use prodip_core::client::Client;
+use prodip_core::config;
 use prodip_core::credentials::{self, Credential, Credentials};
 use prodip_core::providers::{self, PROVIDERS, Provider, SignIn};
 use prodip_core::{anonrouter, login};
@@ -118,7 +119,8 @@ pub fn picked_login(ui: &mut Ui, provider_id: &str) -> Next {
 }
 
 /// Enter in `/logout`. Logging out of the provider in use falls back to
-/// its environment key; without one, this session keeps the key it has.
+/// its environment key; without one, this session keeps the key it has, and
+/// new sessions go back to the default model, or they could not start.
 pub fn picked_logout(app: &mut App, ui: &mut Ui, provider_id: &str) {
     let Some(provider) = providers::find(provider_id) else {
         return;
@@ -137,12 +139,18 @@ pub fn picked_logout(app: &mut App, ui: &mut Ui, provider_id: &str) {
     if provider.id != ui.config.provider {
         return;
     }
-    match Client::for_provider(provider.id, &ui.config) {
-        Ok(client) => app.agent.client = client,
-        Err(_) => ui.transcript.push(Item::Notice(format!(
-            "This session keeps its {} key until you choose a model of another provider with /model.",
-            provider.name
-        ))),
+    if let Ok(client) = Client::for_provider(provider.id, &ui.config) {
+        app.agent.client = client;
+        return;
+    }
+    ui.transcript.push(Item::Notice(format!(
+        "This session keeps its {} key until you choose a model of another provider with /model.",
+        provider.name
+    )));
+    if let Err(error) = config::save_model(providers::OPENROUTER, config::DEFAULT_MODEL) {
+        ui.transcript.push(Item::Error(format!(
+            "could not reset the model for new sessions: {error}"
+        )));
     }
 }
 

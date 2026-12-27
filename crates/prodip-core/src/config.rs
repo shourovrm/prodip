@@ -557,6 +557,20 @@ pub fn set_user_value_at(keys: &[&str], value: Value) -> Result<()> {
     })
 }
 
+/// Makes `model` at `provider` the one new sessions start with. Both go in
+/// one write, because a model id means nothing at another provider.
+///
+/// # Errors
+/// Fails when the user's config file cannot be read, parsed or written.
+pub fn save_model(provider: &str, model: &str) -> Result<()> {
+    let path = paths::config_dir()?.join("config.toml");
+    update_file(&path, |table| {
+        table.insert("provider".to_string(), Value::String(provider.to_string()));
+        table.insert("model".to_string(), Value::String(model.to_string()));
+        Ok(())
+    })
+}
+
 /// Reads a TOML file (empty when missing), changes it, and writes it back.
 fn update_file(path: &Path, change: impl FnOnce(&mut Table) -> Result<()>) -> Result<()> {
     let mut table: Table = if path.exists() {

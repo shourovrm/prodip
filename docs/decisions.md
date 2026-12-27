@@ -668,3 +668,16 @@ Replaces the window for tool output in D-026.
   meant to focus the terminal, and stayed there while the conversation went
   on. Reports such as `/help` and `/cost` keep it.
 - The preview counts wrapped rows, so one very long line is cut too.
+
+## D-038 · 2026-12-27 · New sessions start with the last model chosen
+
+Replaces "the switch lasts for the session" in D-024.
+- `/model` and Ctrl+P save the model and its provider as `model` and
+  `provider` in the user's config.toml, so the next session, in any folder,
+  starts with them. A trusted project's own config still wins. Sessions
+  already open keep their model.
+- Resumed sessions start with the saved model too, as before.
+- Subagents without a model in `subagent_models` use the model the session
+  started with, so they follow the saved model from the next session on.
+- Logging out of the provider in use, when no key is left for it, sets the
+  default model again, because Prodip does not start without a key.
